@@ -10,6 +10,7 @@ import wave
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from importlib.util import find_spec
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event
@@ -26,6 +27,7 @@ from huggingface_hub import snapshot_download
 from piper import PiperVoice, SynthesisConfig
 
 from airpods_bench import find_endpoint
+from languages import LANGUAGES, translation_steps
 
 MODELS = Path(__file__).resolve().parent / ".models"
 MANDARIN_VOICE = "vits-zh-aishell3"
@@ -33,6 +35,16 @@ MANDARIN_MODEL = "vits-aishell3.int8.onnx"
 MANDARIN_RULES = ("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
 SHERPA_RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 INPUT_RATE = 16_000
+ARGOS_VERSIONS = {"ar": "1_0", "de": "1_3", "ja": "1_1", "pt": "1_9",
+                  "ru": "1_9", "zh": "1_9"}
+PIPER_VOICES = {
+    "ar": "ar/ar_JO/kareem/low/ar_JO-kareem-low.onnx",
+    "de": "de/de_DE/thorsten/low/de_DE-thorsten-low.onnx",
+    "en": "en/en_US/lessac/low/en_US-lessac-low.onnx",
+    "ja": "ja/ja_JP/hi_fi_captain/medium/ja_JP-hi_fi_captain-medium.onnx",
+    "pt": "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+    "ru": "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx",
+}
 
 
 def download(url, destination):
@@ -59,22 +71,27 @@ def prepare_vad():
     download(f"{SHERPA_RELEASES}/asr-models/silero_vad.onnx", MODELS / "silero_vad.onnx")
 
 
-def prepare(target, *, prefer_cached=False, whisper_model="base"):
-    whisper = prepare_recognizer(whisper_model)
-
-    direction = "en_zh" if target == "zh" else "zh_en"
-    package = f"translate-{direction}-1_9"
+def prepare_translation(source, target):
+    version = ARGOS_VERSIONS[target if source == "en" else source]
+    direction = f"{source}_{target}"
+    package = f"translate-{direction}-{version}"
     translation = MODELS / package
     if not translation.is_dir():
+        MODELS.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=MODELS) as directory:
             temporary = Path(directory)
             archive = temporary / f"{package}.argosmodel"
             download(f"https://data.argosopentech.com/argospm/v1/{archive.name}", archive)
             with zipfile.ZipFile(archive) as model_zip:
                 model_zip.extractall(temporary)
-            (temporary / package).replace(translation)
+            archive_root = direction if version in ("1_0", "1_1") else package
+            (temporary / archive_root).replace(translation)
+    return translation
 
-    prepare_vad()
+
+def prepare_voice(language, *, prefer_cached=False):
+    target = LANGUAGES[language].model_code
+    MODELS.mkdir(exist_ok=True)
     if target == "zh":
         voice = MODELS / MANDARIN_VOICE
         files = (MANDARIN_MODEL, "lexicon.txt", "tokens.txt", *MANDARIN_RULES)
@@ -90,10 +107,22 @@ def prepare(target, *, prefer_cached=False, whisper_model="base"):
                 snapshot_download("csukuangfj/vits-zh-aishell3", revision="e3e808e",
                                   allow_patterns=files, local_dir=voice)
     else:
-        voice = MODELS / "en_US-lessac-low.onnx"
-        url = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/low"
-        download(f"{url}/{voice.name}", voice)
-        download(f"{url}/{voice.name}.json", voice.with_suffix(".onnx.json"))
+        if target == "ja" and find_spec("pyopenjtalk") is None:
+            raise RuntimeError("Install the updated requirements.txt to use the offline Japanese voice.")
+        model_file = PIPER_VOICES[target]
+        voice = MODELS / model_file.rsplit("/", 1)[-1]
+        url = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{model_file}"
+        download(url, voice)
+        download(f"{url}.json", voice.with_suffix(".onnx.json"))
+    return voice
+
+
+def prepare(target, *, prefer_cached=False, whisper_model="base", include_voice=True):
+    whisper = prepare_recognizer(whisper_model)
+    source = "en" if target == "zh" else "zh"
+    translation = prepare_translation(source, target)
+    prepare_vad()
+    voice = prepare_voice(target, prefer_cached=prefer_cached) if include_voice else None
     return whisper, translation, voice
 
 
@@ -114,6 +143,19 @@ def translate_text(text, tokenizer, model, prefix):
         replace_unknowns=True,
     )[0].hypotheses[0]
     return tokenizer.decode(translated).removeprefix(prefix or "").replace("▁", " ").strip()
+
+
+def load_translator(source, target):
+    models = [load_translation(prepare_translation(*pair)) for pair in translation_steps(source, target)]
+
+    def translate(text):
+        for model in models:
+            if not text:
+                break
+            text = translate_text(text, *model)
+        return text
+
+    return translate
 
 
 def load_voice(path):
@@ -266,7 +308,7 @@ def incoming_phrases(device, settings, vad, window, seconds):
 
 
 def recognize(samples, recognizer, language):
-    segments, _ = recognizer.transcribe(samples, language=language, beam_size=3,
+    segments, _ = recognizer.transcribe(samples, language=LANGUAGES[language].model_code, beam_size=3,
                                         temperature=0.0, condition_on_previous_text=False)
     return " ".join(segment.text.strip() for segment in segments).strip()
 

@@ -12,19 +12,78 @@ below if you are starting from a fresh checkout.
   The first use of a model can download its files. Settings apply to the next session.
 - Use **Check audio** to verify the selected mode, then **Start session**. The board shows the input
   level, transcript, and activity. Select a playback event to see its timing and the matching phrase.
+- In a live two-way session, choose **Keyboard** to pause your mic. **Send reply** translates your
+  text and plays the dub to the caller while incoming dubbing continues. Choose **Mic** to resume
+  speaking. In transcription mode or while idle, **Add entry** saves the text locally.
+  **Ctrl+Enter** submits the draft.
 - Use **Session history** to reopen saved sessions. **Export report** downloads JSON with the
   transcript, events, configuration, and timing summary. The database is stored in
   `%LOCALAPPDATA%\Pi-lingual\control-board.sqlite3`. It contains text and events, with no raw audio.
 - Select **Stop session** to release the audio devices, then **Close board** to exit the local app.
   Closing the browser tab alone leaves the app running. Double-click the launcher to reopen it.
 
+### Languages
+
+Use **Language direction** to choose a pair such as **English → Chinese** or **German → English**.
+The first language is yours and the second is the caller’s. Choose the opposite direction in the
+same menu to swap them for the next session. Microphone transcription uses just the speech language.
+
+The Control Board supports English, Mandarin, Arabic, German, German (Austria), German
+(Switzerland), Japanese, Portuguese, and Russian. The Austrian and Swiss choices use standard
+German for recognition, translation, and offline speech. A matching cloud voice can give each its
+own accent. Translation between two non-English languages passes through English. Local models
+download on first use. If you already installed the app, run
+`.\.venv\Scripts\python.exe -m pip install -r requirements.txt` for offline Japanese speech.
+
+### Fish Audio and ElevenLabs voices
+
+To use a cloned voice on a call, add the provider's API key to `voice-providers.ini`,
+then open **Two-way dubbing** in the Control Board:
+
+1. Choose **Fish Audio** or **ElevenLabs** under **Dub voice**.
+2. Open **Manage voice clones**, name the voice, and upload one MP3, WAV, or M4A file
+   up to 10 MB. Confirm that you have permission to use the voice.
+3. Choose a ready clone under **Voice the caller hears**, then start the session.
+   If Fish Audio is still processing, use **Refresh** in **Manage voice clones**.
+   If ElevenLabs requires verification, complete it in your ElevenLabs account
+   before refreshing the clone.
+
+The clone speaks translated mic input and typed replies to the caller. The incoming
+dub uses the configured voice for your language, or the local voice when that ID is
+blank. A clone needs an API key with voice creation, lookup, and speech synthesis access.
+The sample is sent to the selected provider. Pi-lingual saves the clone's name, ID,
+provider, and status locally so you can select it again. Fish Audio clones are created
+as private.
+
+Local voices are the default. To use a cloud voice in both directions of a dubbing session:
+
+1. If `voice-providers.ini` is missing, copy `voice-providers.example.ini` to that name in the
+   same folder as `Open-Pilingual.pyw`. From PowerShell, run
+   `Copy-Item .\voice-providers.example.ini .\voice-providers.ini` once.
+2. Open `voice-providers.ini` and fill in the section for the provider you want. Paste the API key
+   after `api_key =`, without quotes. Set the two voice IDs for the languages in your call.
+   The keys are `voice_en`, `voice_zh`, `voice_ar`, `voice_de`, `voice_ja`, `voice_pt`, and
+   `voice_ru`. For Austria and Switzerland, optionally set `voice_de_at` and `voice_de_ch`.
+   Both default to `voice_de` if left blank. You can reuse an ID for languages the voice supports.
+   Fish Audio uses the voice model's reference ID. ElevenLabs uses its voice ID.
+3. In the Control Board, choose **Two-way dubbing**, set **Dub voice** to **Fish Audio** or
+   **ElevenLabs**, and start a session. To switch providers or apply edits to the INI file,
+   stop the session and start a new one. **Check audio** tests the Windows routes.
+
+The example uses Fish Audio `s2.1-pro` and ElevenLabs `eleven_v4`. Change the optional
+`model` field to a compatible model available to your account. A cloud provider receives the
+translated text for voice synthesis and streams audio back. Recognition and translation run locally.
+The credentials file is ignored by Git. To run entirely offline, select **Local · Offline**.
+ElevenLabs also accepts `ELEVENLABS_API_KEY` from the environment or a local `.env` file when
+`api_key` is blank in `voice-providers.ini`.
+
 ## Two-way WhatsApp dubbing (current mode)
 
-Run one translator for the whole call. Both directions listen continuously, with no Enter key and no switching devices mid-call. English from the AirPods mic becomes Mandarin for the caller. Mandarin from the caller becomes English in the AirPods.
+Run one translator for the whole call. Both directions listen continuously, with no Enter key and no switching devices mid-call. The Control Board uses your selected pair. The command-line launcher below defaults to English ↔ Mandarin.
 
 ### One-time audio setup
 
-Two isolated virtual audio paths are required. The existing VB-CABLE carries only outgoing Mandarin. [VB-Audio Hi-Fi Cable](https://vb-audio.com/Cable/index.htm) carries only incoming WhatsApp audio and is free for end users. Its signed installer has been downloaded into `.downloads/HiFiCable` and its publisher is Vincent Burel.
+Two isolated virtual audio paths are required. The existing VB-CABLE carries outgoing dubbed speech. [VB-Audio Hi-Fi Cable](https://vb-audio.com/Cable/index.htm) carries incoming WhatsApp audio and is free for end users. Its signed installer has been downloaded into `.downloads/HiFiCable` and its publisher is Vincent Burel.
 
 From this folder, open the installer:
 
@@ -65,7 +124,7 @@ Wait for **READY**. Both participants speak normally and pause between sentences
 
 - The English playback guard discards local mic capture during the English dub and for 350 ms afterwards. Wait until it finishes before replying. This prevents acoustic feedback at the expense of talking over the dub; it is not full acoustic echo cancellation. A sentence overlapping the guard can be discarded.
 - Each direction captures while translating and playing earlier sentences. Each holds at most three waiting phrases and skips phrases that have waited more than 15 seconds, with a warning, to avoid an ever-growing delay.
-- This remains sentence-based dubbing with the existing local models. Recognition errors and several seconds of delay are still possible, particularly with both directions processing on this four-core CPU. This change does not add a paid API or voice cloning.
+- Dubbing runs phrase by phrase. Recognition errors and several seconds of delay are still possible, particularly with both directions processing on this four-core CPU.
 - The program validates Windows endpoints, rates and stream availability, but cannot verify WhatsApp's selected devices or every Windows monitoring setting. If the caller hears English dubbing, recheck the microphone setting and Windows monitoring. The remote caller should use headphones if their speaker audio is echoing back into the call.
 - After leaving dubbing mode, restore WhatsApp's microphone and speaker to AirPods for normal calls. The translator does not change system defaults automatically.
 

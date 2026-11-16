@@ -4,8 +4,9 @@ import argparse
 import ctypes
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import chain
 from queue import Empty, Full, Queue
 from threading import Event, Lock
 from time import perf_counter
@@ -17,16 +18,20 @@ from faster_whisper import WhisperModel
 
 from airpods_bench import find_endpoint
 from airpods_translate import (
-    INPUT_RATE, load_denoiser, load_translation, load_voice, make_vad,
-    open_input, prepare, prepare_recognizer, prepare_vad, read_audio, recognize,
-    synthesize, translate_text,
+    INPUT_RATE, load_denoiser, load_translator, load_voice, make_vad,
+    open_input, prepare, prepare_recognizer, prepare_vad, prepare_voice, read_audio, recognize,
+    synthesize,
 )
-
-LANGUAGES = {'en': 'English', 'zh': 'Mandarin'}
+from languages import LANGUAGES, default_caller
+from voice_providers import PCM_RATE, VoiceError
 
 
 def ignore_event(kind, **details):
     pass
+
+
+def allow_audio(captured_at):
+    return True
 
 
 @dataclass(frozen=True)
@@ -106,19 +111,21 @@ class PlaybackGuard:
 
 
 class SpeechCapture:
-    def __init__(self, device, seconds, pause, label, stopped, guard=None, *, emit=ignore_event):
+    def __init__(self, device, seconds, pause, label, stopped, guard=None, *,
+                 emit=ignore_event, allowed=allow_audio):
         self.device = device
         self.seconds = seconds
         self.label = label
         self.stopped = stopped
         self.guard = guard
         self.emit = emit
+        self.allowed = allowed
         self.ready = Event()
         self.pending = Queue(maxsize=3)
         self.vad, self.window = make_vad(seconds, pause)
         self.active_frames = 0
 
-    def feed(self, samples, *, suppressed=False):
+    def feed(self, samples, *, suppressed=False, captured_at=None):
         if suppressed:
             self.vad.reset()
             self.active_frames = 0
@@ -132,7 +139,7 @@ class SpeechCapture:
         while not self.vad.empty():
             phrase = np.array(self.vad.front.samples, dtype=np.float32, copy=True)
             self.vad.pop()
-            entry = phrase, perf_counter()
+            entry = phrase, perf_counter() if captured_at is None else captured_at
             try:
                 self.pending.put_nowait(entry)
             except Full:
@@ -150,11 +157,16 @@ class SpeechCapture:
         with open_input(self.device, settings) as stream:
             self.ready.set()
             next_meter = 0
+            previous_read = perf_counter()
             while not self.stopped.is_set():
                 blocked = self.guard is not None and self.guard.blocked()
+                read_started = perf_counter()
                 samples = read_audio(stream, self.window)
-                blocked = blocked or (self.guard is not None and self.guard.blocked())
-                self.feed(samples, suppressed=blocked)
+                captured_at = perf_counter()
+                blocked = (blocked or not self.allowed(previous_read) or not self.allowed(read_started)
+                           or (self.guard is not None and self.guard.blocked()))
+                self.feed(samples, suppressed=blocked, captured_at=captured_at)
+                previous_read = read_started
                 if self.emit is not ignore_event and perf_counter() >= next_meter:
                     level = 0.0 if blocked else float(np.sqrt(np.mean(samples ** 2)))
                     self.emit('level', route=self.label, level=level, suppressed=blocked)
@@ -166,7 +178,7 @@ def play(audio, rate, device, stopped, guard=None, *, language='en'):
     settings = sd.WasapiSettings(auto_convert=True)
     with guard.hold() if guard else nullcontext():
         if guard:
-            print(f'[You hear] Playing {LANGUAGES[language]}; microphone paused to prevent echo.',
+            print(f'[You hear] Playing {LANGUAGES[language].name}; microphone paused to prevent echo.',
                   flush=True)
         try:
             with sd.RawOutputStream(device=device, samplerate=rate, channels=1,
@@ -174,12 +186,18 @@ def play(audio, rate, device, stopped, guard=None, *, language='en'):
                 lead_ms = 350 if guard else 100
                 stream.write(bytes(rate * 2 * lead_ms // 1000))
                 started = perf_counter()
-                chunk = rate * 2 // 10
-                for offset in range(0, len(audio), chunk):
+                chunks = audio
+                if isinstance(audio, bytes):
+                    size = rate * 2 // 10
+                    chunks = (audio[offset:offset + size] for offset in range(0, len(audio), size))
+                for chunk in chunks:
                     if stopped.is_set():
                         stream.abort()
                         return started
-                    stream.write(audio[offset:offset + chunk])
+                    stream.write(chunk)
+                if stopped.is_set():
+                    stream.abort()
+                    return started
                 stream.write(bytes(rate * 2 * 150 // 1000))
             return started
         finally:
@@ -187,49 +205,82 @@ def play(audio, rate, device, stopped, guard=None, *, language='en'):
                 print('[You hear] Playback ended; microphone resumes after echo tail.', flush=True)
 
 
-def dub(capture, recognizer, translation, voice, source, destination, stopped,
-        guard=None, denoiser=None, *, emit=ignore_event):
-    target = 'zh' if source == 'en' else 'en'
+def dub(capture, recognizer, translate, voice, source, target, destination, stopped,
+        guard=None, denoiser=None, *, emit=ignore_event, cloud_voice=None, typed_pending=None):
     while not stopped.is_set():
-        try:
-            samples, captured_at = capture.pending.get(timeout=0.2)
-        except Empty:
+        reply = None
+        if typed_pending is not None:
+            try:
+                reply = typed_pending.get_nowait()
+            except Empty:
+                pass
+        if reply is not None:
+            phrase, spoken, captured_at = reply
+            began = recognized_at = perf_counter()
+        else:
+            try:
+                samples, captured_at = capture.pending.get(timeout=0.2)
+            except Empty:
+                continue
+            if not capture.allowed(captured_at):
+                continue
+            began = perf_counter()
+            if began - captured_at > 15:
+                print(f'[{capture.label}] Skipped stale phrase (more than 15s waiting).', flush=True)
+                emit('warning', route=capture.label, message='Skipped stale phrase (over 15 s waiting).')
+                continue
+            if denoiser:
+                samples = np.asarray(denoiser(samples, INPUT_RATE).samples, dtype=np.float32)
+            spoken = recognize(samples, recognizer, source)
+            recognized_at = perf_counter()
+            phrase = uuid4().hex
+        if not spoken or stopped.is_set() or (reply is None and not capture.allowed(captured_at)):
             continue
-        began = perf_counter()
-        if began - captured_at > 15:
-            print(f'[{capture.label}] Skipped stale phrase (more than 15s waiting).', flush=True)
-            emit('warning', route=capture.label, message='Skipped stale phrase (over 15 s waiting).')
-            continue
-        if denoiser:
-            samples = np.asarray(denoiser(samples, INPUT_RATE).samples, dtype=np.float32)
-        spoken = recognize(samples, recognizer, source)
-        recognized_at = perf_counter()
-        if not spoken or stopped.is_set():
-            continue
-        phrase = uuid4().hex
-        translated = translate_text(spoken, *translation)
+        translated = translate(spoken)
         translated_at = perf_counter()
-        emit('phrase', phrase=phrase, route=capture.label, spoken=spoken,
+        if stopped.is_set() or (reply is None and not capture.allowed(captured_at)):
+            continue
+        emit('typed_translation' if reply is not None else 'phrase',
+             phrase=phrase, route=capture.label, spoken=spoken,
              translation=translated, source=source, target=target)
         if not translated:
             print(f'[{capture.label}] Empty translation; skipping.', flush=True)
             emit('warning', phrase=phrase, route=capture.label, message='Translation was empty.')
             continue
         print(f'[{capture.label}] {spoken}\n[{capture.label}] Dub: {translated}', flush=True)
-        audio, rate = synthesize(translated, voice)
-        synthesized_at = perf_counter()
-        if not audio:
-            raise RuntimeError(f'{capture.label}: voice model returned no audio.')
-        if stopped.is_set():
-            return
         playback_options = {'language': target} if guard and target != 'en' else {}
-        queued_at = play(audio, rate, destination, stopped, guard, **playback_options)
+        try:
+            with ExitStack() as stack:
+                if cloud_voice is None:
+                    audio, rate = synthesize(translated, voice)
+                    if not audio:
+                        raise RuntimeError(f'{capture.label}: voice model returned no audio.')
+                else:
+                    chunks = stack.enter_context(closing(cloud_voice.chunks(translated, target, stopped)))
+                    first_chunk = next(chunks, None)
+                    if first_chunk is None:
+                        return
+                    audio, rate = chain((first_chunk,), chunks), PCM_RATE
+                synthesized_at = perf_counter()
+                if stopped.is_set():
+                    return
+                if reply is None and not capture.allowed(captured_at):
+                    continue
+                queued_at = play(audio, rate, destination, stopped, guard, **playback_options)
+        except VoiceError as error:
+            if stopped.is_set():
+                return
+            if error.fatal:
+                raise
+            emit('warning', phrase=phrase, route=capture.label, message=str(error))
+            continue
         if not stopped.is_set():
             emit('playback', phrase=phrase, route=capture.label,
                  delay=round(queued_at - captured_at, 3), queue=round(began - captured_at, 3),
-                 recognition=round(recognized_at - began, 3),
+                 recognition=round(recognized_at - began, 3) if reply is None else None,
                  translation_time=round(translated_at - recognized_at, 3),
-                 voice=round(synthesized_at - translated_at, 3))
+                 voice=round(synthesized_at - translated_at, 3),
+                 voice_provider=cloud_voice.provider if cloud_voice else 'local')
         print(f'[{capture.label}] Audio queued {queued_at - captured_at:.2f}s after capture '
               f'(queue {began - captured_at:.2f}s, recognition/cleanup '
               f'{recognized_at - began:.2f}s, translation '
@@ -238,25 +289,40 @@ def dub(capture, recognizer, translation, voice, source, destination, stopped,
 
 
 def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
-             language='en', model='base', stopped=None, emit=ignore_event):
-    print('Loading both offline directions...', flush=True)
+             language='en', caller_language=None, model='base', stopped=None, emit=ignore_event,
+             mic_allowed=allow_audio, cloud_voice=None, typed_pending=None,
+             outgoing_cloud=None, incoming_cloud=None):
+    print('Loading both language directions...', flush=True)
     stopped = stopped if stopped is not None else Event()
-    other = 'zh' if language == 'en' else 'en'
-    outgoing = prepare(other, prefer_cached=True, whisper_model=model)
+    other = caller_language if caller_language is not None else default_caller(language)
+    whisper = prepare_recognizer(model)
     if stopped.is_set():
         return
-    incoming = prepare(language, prefer_cached=True, whisper_model=model)
+    prepare_vad()
+    outgoing_translation = load_translator(language, other)
     if stopped.is_set():
         return
-    recognizer = WhisperModel(str(outgoing[0]), device='cpu', compute_type='int8',
+    incoming_translation = load_translator(other, language)
+    if stopped.is_set():
+        return
+    recognizer = WhisperModel(str(whisper), device='cpu', compute_type='int8',
                               cpu_threads=2, num_workers=2)
-    outgoing_translation = load_translation(outgoing[1])
-    incoming_translation = load_translation(incoming[1])
-    outgoing_voice = load_voice(outgoing[2])
-    incoming_voice = load_voice(incoming[2])
+    outgoing_voice = None
+    incoming_voice = None
+    outgoing_cloud = outgoing_cloud or cloud_voice
+    incoming_cloud = incoming_cloud or cloud_voice
+    if outgoing_cloud is None:
+        outgoing_voice = load_voice(prepare_voice(other, prefer_cached=True))
+        if stopped.is_set():
+            return
+    if incoming_cloud is None:
+        incoming_voice = load_voice(prepare_voice(language, prefer_cached=True))
+    if stopped.is_set():
+        return
     denoiser = load_denoiser() if denoise else None
     guard = PlaybackGuard()
-    local = SpeechCapture(routes.microphone, seconds, pause, 'To caller', stopped, guard, emit=emit)
+    local = SpeechCapture(routes.microphone, seconds, pause, 'To caller', stopped, guard,
+                          emit=emit, allowed=mic_allowed)
     remote = SpeechCapture(routes.from_caller, seconds, pause, 'You hear', stopped, emit=emit)
     # Each direction has independent capture, translation state, and playback.
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -277,13 +343,15 @@ def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
                 return
             jobs.extend([
                 pool.submit(dub, local, recognizer, outgoing_translation, outgoing_voice,
-                            language, routes.to_caller, stopped, denoiser=denoiser, emit=emit),
+                            language, other, routes.to_caller, stopped, denoiser=denoiser, emit=emit,
+                            cloud_voice=outgoing_cloud, typed_pending=typed_pending),
                 pool.submit(dub, remote, recognizer, incoming_translation, incoming_voice,
-                            other, routes.headphones, stopped, guard=guard, emit=emit),
+                            other, language, routes.headphones, stopped, guard=guard, emit=emit,
+                            cloud_voice=incoming_cloud),
             ])
             print('READY. Both directions are listening. Speak naturally and pause.\n'
                   'No Enter key or device switching. Ctrl+C stops both directions.\n'
-                  f'Wait for the {LANGUAGES[language]} playback to finish before replying.',
+                  f'Wait for the {LANGUAGES[language].name} playback to finish before replying.',
                   flush=True)
             emit('ready', message='Both directions are listening.')
             while not stopped.wait(0.2):
@@ -295,14 +363,16 @@ def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
             stopped.set()
 
 
-def run_transcription(device, *, language, model, seconds, pause, denoise, stopped, emit):
+def run_transcription(device, *, language, model, seconds, pause, denoise, stopped, emit,
+                      mic_allowed=allow_audio):
     path = prepare_recognizer(model)
     if stopped.is_set():
         return
     prepare_vad()
     recognizer = WhisperModel(str(path), device='cpu', compute_type='int8', cpu_threads=2)
     denoiser = load_denoiser() if denoise else None
-    capture = SpeechCapture(device, seconds, pause, 'Microphone', stopped, emit=emit)
+    capture = SpeechCapture(device, seconds, pause, 'Microphone', stopped, emit=emit,
+                            allowed=mic_allowed)
     with ThreadPoolExecutor(max_workers=1) as pool:
         job = pool.submit(capture.run)
         try:
@@ -325,13 +395,15 @@ def run_transcription(device, *, language, model, seconds, pause, denoise, stopp
                     samples, captured_at = capture.pending.get(timeout=0.2)
                 except Empty:
                     continue
+                if not capture.allowed(captured_at):
+                    continue
                 if perf_counter() - captured_at > 15:
                     emit('warning', route=capture.label, message='Skipped stale phrase (over 15 s waiting).')
                     continue
                 if denoiser:
                     samples = np.asarray(denoiser(samples, INPUT_RATE).samples, dtype=np.float32)
                 spoken = recognize(samples, recognizer, language)
-                if spoken and not stopped.is_set():
+                if spoken and not stopped.is_set() and capture.allowed(captured_at):
                     emit('phrase', phrase=uuid4().hex, route=capture.label, spoken=spoken,
                          source=language)
         finally:

@@ -13,7 +13,7 @@ def main():
     except OSError as error:
         message = ("The Pi-lingual Python environment is missing. Follow the setup in README.md."
                    if not python.is_file() else str(error))
-        ctypes.windll.user32.MessageBoxW(None, message, "Pi-lingual Control Board", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, "Pilingual", 0x10)
 
 
 if __name__ == "__main__":
