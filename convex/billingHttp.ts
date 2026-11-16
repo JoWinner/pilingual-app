@@ -123,6 +123,7 @@ const checkout = httpAction(async (ctx, request) => {
         customer_email: email,
         client_reference_id: order.id,
         adaptive_pricing: { enabled: false },
+        managed_payments: { enabled: false },
         line_items: [{ price: annualPriceId, quantity: 1 }],
         discounts: coupon ? [{ coupon }] : undefined,
         expires_at: expiresAt,

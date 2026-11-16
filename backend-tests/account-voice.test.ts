@@ -93,7 +93,7 @@ test("a shared quota counts UTF-8 bytes, rejects a duplicate, and pins the model
   const priorKey = process.env.FISH_API_KEY;
   const priorVoices = process.env.PILINGUAL_STANDARD_VOICES;
   const priorFetch = globalThis.fetch;
-  process.env.FISH_API_KEY = "test-key";
+  process.env.FISH_API_KEY = "test-key\r\n";
   process.env.PILINGUAL_STANDARD_VOICES = '{"en":"standard-reference"}';
   context.after(() => {
     if (priorKey === undefined) delete process.env.FISH_API_KEY;
@@ -106,6 +106,7 @@ test("a shared quota counts UTF-8 bytes, rejects a duplicate, and pins the model
   const audio = new TransformStream<Uint8Array, Uint8Array>();
   const writer = audio.writable.getWriter();
   globalThis.fetch = async (_url, options) => {
+    assert.equal((options?.headers as Record<string, string>).Authorization, "Bearer test-key");
     models.push(new Headers(options?.headers).get("model")!);
     const body = models.length === 1 ? audio.readable : Uint8Array.of(1, 0);
     return new Response(body, { headers: { "Content-Type": "application/octet-stream" } });

@@ -116,7 +116,7 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
   }
   const byteCount = new TextEncoder().encode(text).byteLength;
   if (byteCount > MAX_SPEECH_BYTES) return problem("invalid_request");
-  const key = process.env.FISH_API_KEY;
+  const key = process.env.FISH_API_KEY?.trim();
   if (!key) return problem("voice_unavailable");
   const result = await ctx.runMutation(internal.speech.reserve, {
     tokenHash, requestId, callId, voiceId, byteCount, standardVoiceId: voiceId === "standard" ? standardVoice(language) : null,
@@ -124,7 +124,10 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
   if (!result.ok) return problem(result.code);
 
   // Once forwarded, an interrupted or rejected synthesis can have been billed upstream.
-  const stream = await streamSpeech({ key, text, language, ...result.value }).catch(() => null);
+  const stream = await streamSpeech({ key, text, language, ...result.value }).catch((error: unknown) => {
+    console.warn("Fish Audio request failed", error instanceof Error ? error.name : "UnknownError");
+    return null;
+  });
   if (!stream) return problem("voice_unavailable");
   return new Response(stream, {
     headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
@@ -151,7 +154,7 @@ http.route({ path: "/v1/voices", method: "POST", handler: endpoint(async (ctx, r
   }
   const padding = encoded.endsWith("==") ? 2 : Number(encoded.endsWith("="));
   if (encoded.length / 4 * 3 - padding > MAX_RECORDING_BYTES) return problem("recording_too_large");
-  const key = process.env.FISH_API_KEY;
+  const key = process.env.FISH_API_KEY?.trim();
   if (!key) return problem("voice_unavailable");
 
   const result = await ctx.runMutation(internal.clones.beginCreate, { tokenHash, name, consent: true });
@@ -176,7 +179,7 @@ http.route({ path: "/v1/voices/refresh", method: "POST", handler: endpoint(async
   const result = await ctx.runQuery(internal.clones.getForRefresh, { tokenHash, voiceId: id });
   if (!result.ok) return problem(result.code);
   if (result.value.providerId) {
-    const key = process.env.FISH_API_KEY;
+    const key = process.env.FISH_API_KEY?.trim();
     if (!key) return problem("voice_unavailable");
     const status = await refreshProviderVoice(key, result.value.providerId).catch(() => null);
     if (!status) return problem("voice_unavailable");
@@ -193,7 +196,7 @@ http.route({ path: "/v1/voices/delete", method: "POST", handler: endpoint(async 
   const result = await ctx.runMutation(internal.clones.beginDelete, { tokenHash, voiceId: id });
   if (!result.ok) return problem(result.code);
   if (result.value.id && result.value.providerId) {
-    const key = process.env.FISH_API_KEY;
+    const key = process.env.FISH_API_KEY?.trim();
     if (!key) return problem("voice_unavailable");
     const deleted = await deleteProviderVoice(key, result.value.providerId).catch(() => false);
     if (!deleted) return problem("voice_unavailable");

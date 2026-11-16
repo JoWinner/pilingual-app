@@ -113,6 +113,7 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
       case "/v1/coupons/coupon_once":
         return reply({ id: "coupon_once", valid: true, percent_off: 10, duration: "once" });
       case "/v1/checkout/sessions":
+        assert.equal(params.get("managed_payments[enabled]"), "false");
         checkoutWrites.push(params);
         session.client_reference_id = params.get("client_reference_id");
         session.integration_identifier = params.get("integration_identifier");

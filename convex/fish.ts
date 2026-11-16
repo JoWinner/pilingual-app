@@ -37,6 +37,7 @@ export async function streamSpeech(options: {
   });
   const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
   if (!response.ok || !mediaType || !pcmTypes.has(mediaType)) {
+    console.warn("Fish Audio declined or returned an unsupported response", response.status, mediaType ?? "unknown");
     await response.body?.cancel();
     return null;
   }
