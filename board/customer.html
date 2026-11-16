@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f2e5">
+    <title>Pilingual</title>
+    <link rel="icon" href="/pilingual-logo.png" type="image/png">
+    <link rel="stylesheet" href="/board.css">
+    <link rel="stylesheet" href="/customer.css">
+    <script src="/customer.js" defer></script>
+  </head>
+  <body class="customer">
+    <div class="shell">
+      <header class="top">
+        <a class="brand" href="#call">
+          <img src="/pilingual-logo.png" alt="" width="56" height="34">
+          Pilingual
+        </a>
+        <nav aria-label="Main navigation">
+          <a href="#call" aria-current="page">Call</a>
+          <a href="#account" id="account-link" hidden>Account</a>
+          <a href="#help">Help</a>
+        </nav>
+        <button id="quit" class="quiet" type="button">Close Pilingual</button>
+      </header>
+
+      <main>
+        <p id="board-message" class="notice" role="status" hidden></p>
+
+        <section id="loading-view" class="customer-panel single-panel">
+          <h1 tabindex="-1">Pilingual</h1>
+          <p role="status">Opening Pilingual…</p>
+        </section>
+
+        <section id="activation-view" class="customer-panel single-panel" hidden>
+          <h1 tabindex="-1">Activate this PC</h1>
+          <p id="activation-details">Enter the license code from your company administrator.</p>
+          <form id="activation" class="customer-form">
+            <label for="license-code">License code</label>
+            <input id="license-code" name="code" type="text" required maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <label class="checkbox customer-check">
+              <input name="accept" type="checkbox" required>
+              <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+            </label>
+            <div class="customer-actions">
+              <button class="primary" type="submit">Activate</button>
+              <button id="manage-license" class="secondary" type="button" hidden>Manage license</button>
+              <a id="activation-billing-link" target="_blank" rel="noopener" hidden>Open billing</a>
+            </div>
+          </form>
+          <p id="activation-message" class="form-status" role="status"></p>
+          <div class="customer-links">
+            <a href="#pricing">View pricing</a>
+            <a href="#help">Get help</a>
+          </div>
+        </section>
+
+        <section id="call-view" hidden>
+          <header class="customer-heading">
+            <h1 tabindex="-1">Call translation</h1>
+            <span class="status" id="call-status" role="status">Ready</span>
+          </header>
+          <div class="board customer-board">
+            <section class="tile customer-panel call-setup" aria-labelledby="setup-title">
+              <h2 id="setup-title">Call setup</h2>
+              <form id="call-settings">
+                <fieldset id="call-fields" disabled>
+                  <legend class="visually-hidden">Translation settings</legend>
+                  <label>Your language
+                    <select name="language" required></select>
+                  </label>
+                  <label>Caller’s language
+                    <select name="caller_language" required></select>
+                  </label>
+                  <label>Voice the caller hears
+                    <select name="customerVoice" aria-describedby="voice-description">
+                      <option value="offline">Offline voice</option>
+                    </select>
+                  </label>
+                </fieldset>
+                <p id="voice-description" class="small"></p>
+                <div class="customer-actions">
+                  <button id="preview" class="secondary" type="button" disabled>Preview voice</button>
+                  <button id="stop-preview" class="secondary" type="button" hidden>Stop preview</button>
+                  <button id="open-voices" class="quiet" type="button" aria-haspopup="dialog">Add my voice</button>
+                </div>
+                <p id="preview-message" class="form-status" role="status"></p>
+              </form>
+              <div class="call-controls">
+                <p id="call-usage" class="small"></p>
+                <button id="switch-offline" class="quiet" type="button" hidden>Switch to offline voice</button>
+                <div class="customer-actions">
+                  <button id="start" class="primary" type="button" disabled>Start translation</button>
+                  <button id="stop" class="primary" type="button" disabled hidden>Stop translation</button>
+                  <button id="check" class="secondary" type="button" disabled>Check audio</button>
+                </div>
+                <p id="call-message" class="form-status" role="status"></p>
+              </div>
+            </section>
+
+            <section class="tile transcript customer-transcript" aria-labelledby="transcript-title">
+              <div class="tile-head">
+                <h2 id="transcript-title">Transcript</h2>
+                <label for="history" class="transcript-history" id="history-field" hidden>
+                  <span class="visually-hidden">Saved sessions</span>
+                  <select id="history"><option value="">Latest session</option></select>
+                </label>
+              </div>
+              <div id="transcript-list" class="feed" tabindex="0" role="region" aria-label="Transcript lines"></div>
+              <div class="transcript-tools">
+                <button id="jump-latest" class="quiet" type="button" hidden>Latest entry ↓</button>
+              </div>
+              <form id="composer" class="composer" hidden>
+                <div id="keyboard-pane" hidden>
+                  <label for="draft">Reply in your language</label>
+                  <textarea id="draft" rows="2" maxlength="1200" dir="auto" placeholder="Type what you want the caller to hear"></textarea>
+                </div>
+                <div class="composer-foot">
+                  <button id="input-mode" type="button" class="secondary">Type a reply</button>
+                  <button id="send" type="submit" class="primary composer-action" disabled hidden>Send reply</button>
+                </div>
+                <p id="composer-message" class="form-status" role="status"></p>
+              </form>
+            </section>
+          </div>
+        </section>
+
+        <section id="account-view" hidden>
+          <header class="customer-heading">
+            <h1 tabindex="-1">Account</h1>
+            <div class="customer-actions">
+              <button id="billing" class="secondary" type="button" hidden>Manage billing</button>
+              <a id="billing-link" class="secondary export" target="_blank" rel="noopener" hidden>Open billing</a>
+            </div>
+          </header>
+          <p id="account-message" class="notice" role="status" hidden></p>
+          <div class="account-layout">
+            <section class="customer-panel" aria-labelledby="company-name">
+              <h2 id="company-name">Company</h2>
+              <dl class="account-facts">
+                <div><dt>Voice balance</dt><dd id="account-usage">—</dd></div>
+                <div><dt>Allowance reset</dt><dd id="reset-at">—</dd></div>
+                <div><dt>First payment</dt><dd id="initial-payment">—</dd></div>
+                <div><dt>Managed voice</dt><dd id="voice-renewal">—</dd></div>
+                <div><dt>Company license</dt><dd id="license-renewal">—</dd></div>
+              </dl>
+              <p class="small">Voice time is shared across the company’s PCs and both sides of calls. It’s an estimate based on generated English speech.</p>
+              <div class="customer-links">
+                <a href="#privacy" data-policy="privacy">Privacy notice</a>
+                <a href="#agreement" data-policy="agreement">User agreement</a>
+                <a href="#activate">Activate with another code</a>
+              </div>
+            </section>
+            <section class="customer-panel" aria-labelledby="devices-title">
+              <h2 id="devices-title">Registered PCs</h2>
+              <p id="device-summary" class="small"></p>
+              <ul id="devices" class="customer-list"></ul>
+              <div class="customer-actions">
+                <button id="new-code" class="secondary" type="button" hidden>Generate activation code</button>
+                <button id="hide-code" class="quiet" type="button" hidden>Hide code</button>
+              </div>
+              <p id="new-code-message" class="form-status" role="status"></p>
+              <p id="new-code-note" class="small" hidden>Generating a code replaces the previous one for future activations.</p>
+            </section>
+            <section class="customer-panel" aria-labelledby="voices-title">
+              <h2 id="voices-title">Saved voices</h2>
+              <p class="small">Use a saved voice for your outgoing replies. You’ll hear the standard voice for incoming translation.</p>
+              <ul id="saved-voices" class="customer-list" hidden></ul>
+              <button id="manage-voices" class="secondary" type="button" aria-haspopup="dialog">Add my voice</button>
+            </section>
+            <section class="customer-panel" aria-labelledby="history-title">
+              <h2 id="history-title">Session history</h2>
+              <p class="small">New transcripts are kept on this PC when saving is on.</p>
+              <label class="checkbox customer-check">
+                <input id="save-transcripts" type="checkbox">
+                Save transcripts on this PC
+              </label>
+              <button id="clear-history" class="secondary" type="button">Delete saved transcripts</button>
+            </section>
+          </div>
+        </section>
+
+        <section id="help-view" class="customer-panel support-panel" hidden>
+          <h1 tabindex="-1">Help</h1>
+          <div>
+            <h2>Set up WhatsApp audio</h2>
+            <p>Connect your AirPods, then choose these devices in the WhatsApp call menu.</p>
+            <dl class="account-facts">
+              <div><dt>Microphone</dt><dd>CABLE Output (VB-Audio Virtual Cable)</dd></div>
+              <div><dt>Speakers</dt><dd>Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)</dd></div>
+            </dl>
+            <p>Run <strong>Check audio</strong> from Call to make sure Pilingual can open the devices.</p>
+          </div>
+          <div>
+            <h2>Get support</h2>
+            <p>Contact your company administrator for help with your license, voice allowance or audio setup.</p>
+            <a id="export" class="secondary export" download hidden>Export diagnostics</a>
+          </div>
+          <div class="customer-links">
+            <a href="#privacy" data-policy="privacy">Privacy notice</a>
+            <a href="#agreement" data-policy="agreement">User agreement</a>
+          </div>
+        </section>
+
+        <section id="pricing-view" class="customer-panel support-panel" hidden>
+          <h1 tabindex="-1">Pilingual pricing</h1>
+          <table class="pricing-table">
+            <caption class="visually-hidden">Company license and managed voice charges in US dollars</caption>
+            <tbody>
+              <tr><th scope="row">Today</th><td><strong>$450 USD</strong> for the annual company license and your first month of managed voice.</td></tr>
+              <tr><th scope="row">After the first month</th><td><strong>$39 USD/month</strong> for managed voice, starting one month after signup.</td></tr>
+              <tr><th scope="row">Annual renewal</th><td><strong>$450 USD/year</strong> for the license, billed separately.</td></tr>
+              <tr><th scope="row">Windows PCs</th><td>One license covers your company’s registered Windows PCs. The order shows the device allowance.</td></tr>
+              <tr><th scope="row">Monthly voice time</th><td>About 432 minutes of generated English speech, shared across your PCs. Speech time varies by language.</td></tr>
+              <tr><th scope="row">With a valid partner code</th><td><strong>$405 USD today.</strong> Managed voice and renewal charges stay the same.</td></tr>
+            </tbody>
+          </table>
+          <form id="checkout" class="customer-form">
+            <label for="buyer-company">Company name</label>
+            <input id="buyer-company" name="companyName" maxlength="120" autocomplete="organization" required>
+            <label for="buyer-email">Billing email</label>
+            <input id="buyer-email" name="email" type="email" maxlength="254" autocomplete="email" required>
+            <label for="partner-code">Partner code (optional)</label>
+            <input id="partner-code" name="partnerCode" maxlength="128" autocomplete="off" spellcheck="false">
+            <label class="checkbox customer-check">
+              <input type="checkbox" name="accept" required>
+              <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+            </label>
+            <div class="customer-actions">
+              <button class="primary" type="submit">Review order</button>
+              <a href="#privacy" data-policy="privacy">Privacy notice</a>
+            </div>
+          </form>
+          <div id="claim-checkout" class="customer-actions">
+            <button id="claim" type="button" class="secondary">Check for completed purchase</button>
+            <a id="checkout-link" class="secondary export" target="_blank" rel="noopener" hidden>Open checkout</a>
+          </div>
+          <p id="checkout-message" class="form-status" role="status"></p>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="voice-dialog" class="customer-dialog" aria-labelledby="voice-dialog-title">
+      <form id="voice-upload" class="customer-form">
+        <h2 id="voice-dialog-title">Add my voice</h2>
+        <p id="voice-upload-details">Your recording is sent to the voice service to create a voice for translated replies.</p>
+        <fieldset id="voice-upload-fields">
+          <legend class="visually-hidden">Voice recording</legend>
+          <label>Voice name
+            <input name="name" maxlength="80" required>
+          </label>
+          <label>Recording
+            <input type="file" name="recording" accept=".mp3,.wav,.m4a" aria-describedby="sample-help" required>
+          </label>
+          <p id="sample-help" class="small">Use a clear recording of one speaker. MP3, WAV or M4A up to 8 MB.</p>
+          <label class="checkbox customer-check">
+            <input type="checkbox" name="consent" required>
+            I have permission to clone this voice and use it in calls.
+          </label>
+          <button class="primary" type="submit">Create voice</button>
+        </fieldset>
+        <div class="customer-actions">
+          <button type="button" class="secondary" data-close="voice-dialog">Close</button>
+        </div>
+        <p id="voice-message" class="form-status" role="status"></p>
+      </form>
+      <ul id="dialog-voices" class="customer-list" hidden></ul>
+    </dialog>
+
+    <dialog id="privacy" class="customer-dialog policy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">Privacy notice</h2>
+      <p class="small">Release draft. The company contact, processing terms and retention periods are pending confirmation.</p>
+      <p>Pilingual recognizes and translates speech on this PC. When transcript saving is on, this PC stores spoken text, translations and typed replies. Account has controls to change saving and delete saved transcripts. The diagnostics download contains technical session information and excludes transcript text.</p>
+      <p>With an online voice, translated text is sent through the Pilingual service to Fish Audio to generate speech. If you create a voice, your named sample recording is sent to Fish Audio to create it. You can request removal of a saved voice in Account.</p>
+      <p>The Pilingual account service keeps your company and billing contact details, your PC’s activation and agreement acceptance, saved voice references, and counters for voice usage. Stripe handles checkout and payment details.</p>
+      <p>WhatsApp carries the call and handles call data under its own terms. Direct privacy requests to your company administrator while the Pilingual privacy contact is being finalized.</p>
+      <button type="button" class="secondary" data-close="privacy">Close</button>
+    </dialog>
+
+    <dialog id="agreement" class="customer-dialog policy" aria-labelledby="agreement-title">
+      <h2 id="agreement-title">User agreement</h2>
+      <p class="small">Release draft · 16 November 2026. Support contact and full cancellation and renewal terms are pending confirmation.</p>
+      <p>Your organization can use Pilingual on approved Windows PCs within the device allowance on its order. The administrator manages registered PCs and gives activation codes to authorized operators.</p>
+      <p>The company license and first month of managed voice cost $450 USD today, or $405 USD with an eligible partner code. Managed voice costs $39 USD each month after the first month. The company license renews at $450 USD per year on a separate schedule. The administrator can review renewal and cancellation options in Manage billing.</p>
+      <p>The managed voice allowance is shared across the company and resets each billing period. It covers about 432 minutes of generated English speech. Actual audio time varies by language.</p>
+      <p>Operators must be authorized to use Pilingual on calls and must have permission to create and use a cloned voice. Follow your company’s rules for informing call participants and obtaining any permission required to process or save their speech. Operators accept this agreement for using Pilingual. Your company is responsible for its terms and notices for its callers.</p>
+      <p>Contact your company administrator for operator support.</p>
+      <button type="button" class="secondary" data-close="agreement">Close</button>
+    </dialog>
+
+    <dialog id="order-dialog" class="customer-dialog" aria-labelledby="order-title">
+      <h2 id="order-title">Review your order</h2>
+      <dl class="account-facts">
+        <div><dt>Today</dt><dd id="order-initial"></dd></div>
+        <div><dt>From month two</dt><dd id="order-monthly"></dd></div>
+        <div><dt>Annual renewal</dt><dd id="order-annual"></dd></div>
+      </dl>
+      <p id="order-message" class="form-status" role="status"></p>
+      <div class="customer-actions">
+        <button id="send-order" type="button" class="primary">Continue to checkout</button>
+        <button type="button" class="secondary" data-close="order-dialog">Back</button>
+      </div>
+    </dialog>
+
+    <dialog id="confirm-dialog" class="customer-dialog" aria-labelledby="confirm-title">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-details"></p>
+      <form method="dialog" class="customer-actions">
+        <button class="secondary" value="cancel" autofocus>Cancel</button>
+        <button class="primary" id="confirm-action" value="confirm">Confirm</button>
+      </form>
+    </dialog>
+  </body>
+</html>

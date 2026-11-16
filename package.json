@@ -1,0 +1,19 @@
+{
+  "name": "pilingual-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test backend-tests/account-voice.test.ts test_billing.mjs"
+  },
+  "dependencies": {
+    "convex": "1.50.0",
+    "stripe": "23.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "convex-test": "0.0.71",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

@@ -2,27 +2,32 @@
 """Run the local πlingual control board and persist session events."""
 import argparse
 import ctypes
+import io
 import json
 import os
 import sqlite3
 import sys
 import webbrowser
+import wave
 from contextlib import closing, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
 from statistics import median
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import perf_counter, time
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 from uuid import uuid4
 
+from customer_service import (
+    AGREEMENT_VERSION, CustomerService, ManagedCallVoice, ManagedVoiceError, ServiceError, WindowsVault,
+)
 from languages import LANGUAGES, default_caller
 from voice_providers import (
-    CLONE_FORMATS, MAX_CLONE_BYTES, PROVIDERS, VoiceConfigError, VoiceError,
+    CLONE_FORMATS, MAX_CLONE_BYTES, PCM_RATE, PROVIDERS, VoiceConfigError, VoiceError,
     clone_status, create_clone, load_cloud_voice, valid_clone_id,
 )
 
@@ -31,6 +36,14 @@ DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pi-lingual"
 DEFAULTS = {"mode": "dub", "language": "en", "caller_language": "zh", "model": "base", "seconds": 20,
             "pause": 0.9, "denoise": False, "voice_provider": "local", "voice_clone": ""}
 INSTANCE = {"app": "pilingual-control-board", "version": 1}
+CUSTOMER_SETTINGS = {"mode", "language", "caller_language", "customerVoice", "save_transcripts"}
+PRIVATE_SESSION_START = 2**52
+PREVIEW_LINES = {
+    "en": "Hello, how can I help you today?", "zh": "您好，今天有什么可以帮您？",
+    "ar": "مرحبًا، كيف يمكنني مساعدتك اليوم؟", "de": "Guten Tag, wie kann ich Ihnen helfen?",
+    "ja": "こんにちは。どのようなご用件でしょうか？", "pt": "Olá, como posso ajudar você hoje?",
+    "ru": "Здравствуйте, чем я могу вам помочь?",
+}
 CLONE_STATUS_MESSAGES = {
     "processing": "This clone is still processing. Refresh voices and try again.",
     "verification": "Verify this clone in ElevenLabs, then refresh voices.",
@@ -71,10 +84,28 @@ def validate_settings(values):
     return settings
 
 
+def customer_settings(values):
+    if not isinstance(values, dict) or values.keys() - CUSTOMER_SETTINGS:
+        raise ValueError("Check your call settings and try again.")
+    voice = values.get("customerVoice", "standard")
+    save = values.get("save_transcripts", False)
+    if not isinstance(voice, str) or not valid_clone_id(voice) or type(save) is not bool:
+        raise ValueError("Choose a voice and try again.")
+    settings = validate_settings({key: value for key, value in values.items()
+                                  if key in ("mode", "language", "caller_language")})
+    return settings | {"customerVoice": voice, "save_transcripts": save}
+
+
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, id_floor=0):
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.id_floor = id_floor
+        self.memory = None
+        self.lock = RLock()
+        if path is None:
+            self.memory = sqlite3.connect(":memory:", check_same_thread=False)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -94,6 +125,12 @@ class Store:
 
     @contextmanager
     def connect(self):
+        if self.memory is not None:
+            with self.lock, self.memory as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys = ON")
+                yield db
+            return
         with closing(sqlite3.connect(self.path)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
@@ -126,9 +163,21 @@ class Store:
     def create(self, settings, task="session"):
         with self.connect() as db:
             return db.execute(
-                "INSERT INTO sessions (started, task, status, settings) VALUES (?, ?, ?, ?)",
-                (time(), task, "in progress", json.dumps(settings)),
+                """INSERT INTO sessions (id, started, task, status, settings)
+                   SELECT MAX(COALESCE(MAX(id), 0), ?) + 1, ?, ?, ?, ? FROM sessions""",
+                (self.id_floor, time(), task, "in progress", json.dumps(settings)),
             ).lastrowid
+
+    def clear_history(self):
+        with self.connect() as db:
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("DELETE FROM events")
+            db.execute("DELETE FROM sessions")
+
+    def close(self):
+        if self.memory is not None:
+            with self.lock:
+                self.memory.close()
 
     def finish(self, session, status):
         with self.connect() as db:
@@ -153,9 +202,9 @@ class Store:
                 else:
                     settings = settings_with_defaults({"language": language})
                     session = db.execute("""
-                        INSERT INTO sessions (started, task, status, settings)
-                        VALUES (?, 'text', 'saved', ?)
-                    """, (time(), json.dumps(settings))).lastrowid
+                        INSERT INTO sessions (id, started, task, status, settings)
+                        SELECT MAX(COALESCE(MAX(id), 0), ?) + 1, ?, 'text', 'saved', ? FROM sessions
+                    """, (self.id_floor, time(), json.dumps(settings))).lastrowid
                 db.execute("UPDATE sessions SET ended = ? WHERE id = ?", (time(), session))
             self.insert_event(db, session, "typed", {
                 "phrase": phrase or uuid4().hex, "spoken": text, "source": language, "route": "Keyboard",
@@ -244,6 +293,15 @@ class Board:
         return (load_cloud_voice(provider, languages=(target,), voice_id=voice_id),
                 load_cloud_voice(provider, languages=(source,), allow_missing=True))
 
+    def voice_options(self, settings):
+        if settings["voice_provider"] == "local":
+            return {}
+        outgoing, incoming = self.call_voices(settings)
+        return {"outgoing_cloud": outgoing, "incoming_cloud": incoming}
+
+    def error_message(self, error):
+        return str(error) or type(error).__name__
+
     def start(self, settings, task):
         with self.lock:
             if self.closing:
@@ -331,10 +389,7 @@ class Board:
         status = "failed"
         try:
             dubbing = settings["mode"] == "dub"
-            provider = settings.get("voice_provider", "local")
-            outgoing_cloud = incoming_cloud = None
-            if dubbing and task == "session" and provider != "local":
-                outgoing_cloud, incoming_cloud = self.call_voices(settings)
+            voices = self.voice_options(settings) if dubbing and task == "session" else {}
             from airpods_bench import find_endpoint
             from airpods_call import check_audio, run_call, run_transcription, select_routes, single_session
             from airpods_translate import open_input
@@ -359,23 +414,26 @@ class Board:
                 else:
                     if dubbing:
                         check_audio(device)
-                    options = {key: value for key, value in settings.items()
-                               if key not in ("mode", "voice_provider", "voice_clone")}
+                    options = {key: settings[key] for key in ("language", "caller_language", "model",
+                                                               "seconds", "pause", "denoise")}
                     if not dubbing:
                         options.pop("caller_language", None)
                     else:
                         options["typed_pending"] = active["typed_pending"]
-                    if outgoing_cloud is not None:
-                        options.update(outgoing_cloud=outgoing_cloud, incoming_cloud=incoming_cloud)
+                        options.update(voices)
                     runner = run_call if dubbing else run_transcription
                     runner(device, **options, stopped=stopped, emit=emit,
                            mic_allowed=lambda captured_at: self.mic_allowed(active, captured_at))
                     status = "stopped"
-                    emit("stop", message="Session stopped. Transcript and activity saved locally.")
-        except (VoiceConfigError, VoiceError) as error:
-            emit("error", message=str(error), area="voice")
+                    emit("stop", message="Session stopped.")
+        except (VoiceConfigError, VoiceError, ServiceError) as error:
+            details = {"customer_safe": True} if isinstance(self, CustomerBoard) else {}
+            if isinstance(error, (ManagedVoiceError, ServiceError)):
+                details["code"] = error.code
+            emit("error", message=self.error_message(error), area="voice", **details)
         except Exception as error:
-            emit("error", message=str(error) or type(error).__name__)
+            details = {"customer_safe": True} if isinstance(self, CustomerBoard) else {}
+            emit("error", message=self.error_message(error), **details)
         finally:
             with self.lock:
                 try:
@@ -407,6 +465,174 @@ class Board:
             self.closing = True
 
 
+class CustomerStore:
+    def __init__(self, path):
+        self.saved = Store(path)
+        self.temporary = Store(None, id_floor=PRIVATE_SESSION_START)
+
+    def create(self, settings, task="session"):
+        self.temporary.clear_history()
+        store = self.saved if settings.get("save_transcripts") and task == "session" else self.temporary
+        session = store.create(settings, task)
+        if store is self.temporary:
+            store.id_floor = session
+        return session
+
+    def _store(self, session):
+        return self.temporary if session is None or session > PRIVATE_SESSION_START else self.saved
+
+    def finish(self, session, status):
+        self._store(session).finish(session, status)
+
+    def event(self, session, kind, **detail):
+        self._store(session).event(session, kind, **detail)
+
+    def add_text(self, session, text, language, *, phrase=None):
+        store = self._store(session)
+        entry = store.add_text(session, text, language, phrase=phrase)
+        if store is self.temporary:
+            store.id_floor = max(store.id_floor, entry)
+        return entry
+
+    def recent(self):
+        return self.saved.recent()
+
+    def report(self, session, *, recent_only=False):
+        return self._store(session).report(session, recent_only=recent_only)
+
+    def clear_history(self):
+        self.saved.clear_history()
+        self.temporary.clear_history()
+
+    def clones(self):
+        return []
+
+    def close(self):
+        self.temporary.close()
+
+
+def public_session(session):
+    return session | {"settings": {key: val for key, val in session["settings"].items()
+                                    if key in CUSTOMER_SETTINGS}}
+
+
+def customer_report(report, *, diagnostics=False):
+    if report is None:
+        return None
+    fields = {"kind", "at", "id", "route", "message"}
+    if not diagnostics:
+        fields.update(("phrase", "spoken", "translation", "source", "target", "code"))
+    events = []
+    for event in report["events"]:
+        if diagnostics and event["kind"] in ("phrase", "typed", "typed_translation", "playback"):
+            continue
+        public = {key: value for key, value in event.items() if key in fields}
+        if event["kind"] in ("warning", "error") and (diagnostics or event.get("customer_safe") is not True):
+            public["message"] = "Translation encountered a problem. Check audio and try again."
+            public.pop("code", None)
+        elif event["kind"] == "start":
+            public["message"] = "Getting Pilingual ready."
+        events.append(public)
+    public = {"session": public_session(report["session"]), "truncated": report["truncated"],
+              "opened": report["opened"], "events": events}
+    if diagnostics:
+        public["metrics"] = report["metrics"]
+    return public
+
+
+class CustomerBoard(Board):
+    def __init__(self, store, service):
+        super().__init__(store)
+        self.service = service
+        self.account_lock = Lock()
+
+    def start(self, settings, task):
+        with self.account_lock:
+            return self.start_for_account(settings, task)
+
+    def start_for_account(self, settings, task):
+        if task == "session":
+            account = self.service.account()
+            if not account:
+                raise ServiceError("Activate this PC first.", 401, "device_revoked")
+            if account.get("licenseStatus") == "expired":
+                raise ServiceError("Your Pilingual license has expired.", 403, "license_expired")
+            if settings["mode"] == "dub" and settings["customerVoice"] != "offline":
+                if account.get("voiceActive") is not True:
+                    raise ServiceError("Managed voice is unavailable. Choose Offline voice.", 403, "voice_inactive")
+                if account.get("remainingBytes", 0) <= 0:
+                    raise ServiceError("Your shared voice allowance is used up. Choose Offline voice.", 429,
+                                       "voice_limit_reached")
+        return super().start(settings, task)
+
+    def replace_activation(self, operation):
+        with self.account_lock:
+            if self.busy():
+                raise Conflict("Stop translation before switching this PC’s activation.")
+            return operation()
+
+    def voice_options(self, settings):
+        options = {"print_transcript": False}
+        choice = settings["customerVoice"]
+        if choice == "offline":
+            return options
+        call_id = uuid4().hex
+        return options | {"outgoing_cloud": ManagedCallVoice(self.service, call_id, choice),
+                          "incoming_cloud": ManagedCallVoice(self.service, call_id, "standard")}
+
+    def error_message(self, error):
+        if isinstance(error, (VoiceError, ServiceError)):
+            return str(error)
+        message = str(error)
+        if message.startswith("Expected one AirPods"):
+            return "Connect your AirPods and enable their microphone and speaker in Windows Sound."
+        if "same Windows sample rate" in message:
+            return "The Hi-Fi Cable input and output need matching rates. See Help for audio setup."
+        if message.startswith("Two-way mode needs") or message.startswith("Expected one CABLE"):
+            return "A Windows audio cable is missing. See Help for audio setup."
+        if message.startswith("Another translator is running"):
+            return "Stop translation in the other Pilingual window first."
+        return "Couldn’t start translation. Run Check audio or open Help."
+
+    def state(self, selected, *, full=False):
+        with self.lock:
+            temporary = self.store.temporary.recent()
+            if selected is None and self.current is None and temporary:
+                selected = temporary[0]["id"]
+        value = super().state(selected, full=full)
+        value["defaults"] = {key: val for key, val in customer_settings({}).items()
+                             if key in CUSTOMER_SETTINGS}
+        value["recent"] = [public_session(session) for session in value["recent"]]
+        value["report"] = customer_report(value["report"])
+        return value
+
+    def clear_history(self):
+        with self.lock:
+            if self.current is not None:
+                raise Conflict("Stop translation before deleting your history.")
+            self.store.clear_history()
+
+    def preview(self, body):
+        language = body.get("language")
+        voice_id = body.get("voiceId")
+        if not isinstance(language, str) or language not in LANGUAGES or not valid_clone_id(voice_id):
+            raise ValueError("Choose a language and voice to preview.")
+        line = PREVIEW_LINES[LANGUAGES[language].model_code]
+        if self.busy():
+            raise Conflict("Stop translation before previewing a voice.")
+        if voice_id == "offline":
+            from airpods_translate import load_voice, prepare_voice, synthesize
+            pcm, rate = synthesize(line, load_voice(prepare_voice(language, prefer_cached=True)))
+        else:
+            pcm = b"".join(self.service.stream(line, language, voice_id, uuid4().hex, Event()))
+            rate = PCM_RATE
+        output = io.BytesIO()
+        with wave.open(output, "wb") as wav:
+            wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            wav.writeframes(pcm)
+        return output.getvalue()
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -420,7 +646,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                         "default-src 'self'; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'")
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -444,17 +670,30 @@ class Handler(BaseHTTPRequestHandler):
         if not self.verify_host():
             return
         url = urlsplit(self.path)
+        board = self.server.board
+        customer = isinstance(board, CustomerBoard)
         files = {"/": ("index.html", "text/html; charset=utf-8"),
                  "/board.css": ("board.css", "text/css; charset=utf-8"),
                  "/board.js": ("board.js", "text/javascript; charset=utf-8"),
                  "/pilingual-logo.png": ("pilingual-logo.png", "image/png"),
                  "/earbuds.png": ("earbuds.png", "image/png")}
+        if customer:
+            files.update({"/": ("customer.html", "text/html; charset=utf-8"),
+                          "/customer.css": ("customer.css", "text/css; charset=utf-8"),
+                          "/customer.js": ("customer.js", "text/javascript; charset=utf-8")})
+            files.pop("/board.js")
         if url.path in files:
             name, mime = files[url.path]
             self.reply(HTTPStatus.OK, (UI / name).read_bytes(), mime)
             return
         if url.path == "/api/instance":
-            self.json(HTTPStatus.OK, INSTANCE)
+            self.json(HTTPStatus.OK, instance(customer))
+            return
+        if customer and url.path == "/api/account":
+            try:
+                self.json(HTTPStatus.OK, board.service.account())
+            except ServiceError as error:
+                self.json(error.status, {"error": str(error), "code": error.code})
             return
         try:
             query = parse_qs(url.query)
@@ -465,9 +704,11 @@ class Handler(BaseHTTPRequestHandler):
             self.json(HTTPStatus.BAD_REQUEST, {"error": "Invalid session."})
             return
         if url.path == "/api/state":
-            self.json(HTTPStatus.OK, self.server.board.state(selected, full=query.get("full") == ["1"]))
+            self.json(HTTPStatus.OK, board.state(selected, full=query.get("full") == ["1"]))
         elif url.path == "/api/report" and selected:
-            report = self.server.board.store.report(selected)
+            report = board.store.report(selected, recent_only=customer)
+            if customer:
+                report = customer_report(report, diagnostics=True)
             if report:
                 self.json(HTTPStatus.OK, report, filename=f"pilingual-session-{selected}.json")
             else:
@@ -482,24 +723,27 @@ class Handler(BaseHTTPRequestHandler):
             self.json(HTTPStatus.FORBIDDEN, {"error": "Start this action from the control board."})
             return
         url = urlsplit(self.path)
-        upload = url.path == "/api/voice-clones"
+        board = self.server.board
+        customer = isinstance(board, CustomerBoard)
+        upload = not customer and url.path == "/api/voice-clones"
         if self.headers.get_content_type() != ("application/octet-stream" if upload else "application/json"):
             self.json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Unexpected request format."})
             return
-        board = self.server.board
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if upload:
                 self.upload_clone(parse_qs(url.query), length)
                 return
-            if not 0 < length <= 8192:
+            limit = 4 * ((MAX_CLONE_BYTES + 2) // 3) + 8192 if customer and url.path == "/api/voices" else 8192
+            if not 0 < length <= limit:
                 raise ValueError("Invalid request size.")
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object.")
             if self.path in ("/api/start", "/api/check"):
                 task = "check" if self.path == "/api/check" else "session"
-                session = board.start(validate_settings(body), task)
+                settings = customer_settings(body.get("settings", body)) if customer else validate_settings(body)
+                session = board.start(settings, task)
                 self.json(HTTPStatus.ACCEPTED, {"session": session})
             elif self.path == "/api/stop":
                 board.stop()
@@ -511,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
                 session = board.add_text(body.get("text"), body.get("language"),
                                          session=body.get("session"))
                 self.json(HTTPStatus.CREATED, {"session": session})
-            elif self.path == "/api/voice-clones/refresh":
+            elif self.path == "/api/voice-clones/refresh" and not customer:
                 provider, voice_id = body.get("provider"), body.get("id")
                 if provider not in tuple(PROVIDERS) or not valid_clone_id(voice_id):
                     raise ValueError("Choose a valid voice clone to refresh.")
@@ -520,14 +764,49 @@ class Handler(BaseHTTPRequestHandler):
                 board.close()
                 self.json(HTTPStatus.OK, {})
                 Thread(target=self.server.shutdown, daemon=True).start()
+            elif customer:
+                self.customer_action(url.path, body)
             else:
                 self.json(HTTPStatus.NOT_FOUND, {"error": "Action not found."})
         except Conflict as error:
             self.json(HTTPStatus.CONFLICT, {"error": str(error)})
+        except ServiceError as error:
+            self.json(error.status, {"error": str(error), "code": error.code})
         except VoiceError as error:
             self.json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
         except ValueError as error:
             self.json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        except (OSError, KeyError, TypeError):
+            if not customer:
+                raise
+            self.json(HTTPStatus.BAD_GATEWAY, {"error": "Pilingual couldn’t complete the request. Try again."})
+
+    def customer_action(self, path, body):
+        board = self.server.board
+        service = board.service
+        if path in ("/api/activate", "/api/checkout") and body.get("agreementVersion") != AGREEMENT_VERSION:
+            raise ValueError("Read and accept the current user agreement to continue.")
+        if path == "/api/activate":
+            value = board.replace_activation(lambda: service.activate(body))
+        elif path == "/api/checkout":
+            value = service.checkout(body)
+        elif path == "/api/checkout/claim":
+            value = board.replace_activation(service.claim)
+        elif path == "/api/checkout/quote":
+            value = service.request("/v1/checkout/quote", body, authenticated=False)
+        elif path == "/api/history/clear":
+            board.clear_history()
+            value = {}
+        elif path == "/api/preview":
+            self.reply(HTTPStatus.OK, board.preview(body), "audio/wav")
+            return
+        elif path in {"/api/voices", "/api/voices/refresh", "/api/voices/delete", "/api/devices/revoke",
+                      "/api/devices/code", "/api/billing"}:
+            value = service.request("/v1" + path.removeprefix("/api"), body)
+        else:
+            self.json(HTTPStatus.NOT_FOUND, {"error": "Action not found."})
+            return
+        self.json(HTTPStatus.OK, value)
 
     def upload_clone(self, query, length):
         provider = query.get("provider", [""])[0]
@@ -547,31 +826,42 @@ class Handler(BaseHTTPRequestHandler):
         self.json(HTTPStatus.CREATED, clone)
 
 
+def instance(customer):
+    return INSTANCE | {"edition": "customer"} if customer else INSTANCE
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--data-dir", type=Path, default=DATA)
+    parser.add_argument("--customer", action="store_true")
+    parser.add_argument("--service-url", default=os.getenv("PILINGUAL_SERVICE_URL", ""))
     args = parser.parse_args()
+    port = args.port if args.port is not None else (8766 if args.customer else 8765)
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
         sys.stderr = sys.stdout
 
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     except OSError:
-        url = f"http://127.0.0.1:{args.port}"
+        url = f"http://127.0.0.1:{port}"
         try:
             with urlopen(url + "/api/instance", timeout=2) as response:
-                if json.loads(response.read(512)) == INSTANCE and not args.no_browser:
+                if json.loads(response.read(512)) == instance(args.customer) and not args.no_browser:
                     webbrowser.open(url)
                     return
         except (OSError, URLError, ValueError):
             pass
         raise
     with server:
-        server.board = Board(Store(args.data_dir / "control-board.sqlite3"))
+        if args.customer:
+            service = CustomerService(args.service_url, WindowsVault(args.data_dir / "activation.bin"))
+            server.board = CustomerBoard(CustomerStore(args.data_dir / "customer-board.sqlite3"), service)
+        else:
+            server.board = Board(Store(args.data_dir / "control-board.sqlite3"))
         url = f"http://127.0.0.1:{server.server_port}"
         print(url, flush=True)
         if not args.no_browser:
@@ -583,6 +873,8 @@ def main():
                 server.board.stop()
                 while server.board.busy():
                     Event().wait(0.1)
+        finally:
+            server.board.store.close()
 
 
 if __name__ == "__main__":

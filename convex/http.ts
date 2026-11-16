@@ -1,0 +1,206 @@
+import { httpRouter } from "convex/server";
+import { internal } from "./_generated/api";
+import { httpAction, type ActionCtx } from "./_generated/server";
+import { registerBillingRoutes } from "./billingHttp";
+import { bearerHash, hashCredential, newCredential } from "./credentials";
+import { createProviderVoice, deleteProviderVoice, refreshProviderVoice, standardVoice, streamSpeech } from "./fish";
+import { json, problem } from "./responses";
+import { MAX_SPEECH_BYTES } from "./voicePolicy";
+
+const http = httpRouter();
+const MAX_RECORDING_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 4 * Math.ceil(MAX_RECORDING_BYTES / 3) + 4096;
+
+async function readJson(request: Request, limit = 65_536): Promise<Record<string, unknown> | null> {
+  if (!request.body || Number(request.headers.get("Content-Length")) > limit) return null;
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let count = 0;
+  let body = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      count += chunk.value.byteLength;
+      if (count > limit) {
+        await reader.cancel();
+        return null;
+      }
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    const result = JSON.parse(body + decoder.decode());
+    return result && typeof result === "object" && !Array.isArray(result) ? result : null;
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function textField(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text && text.length <= max ? text : null;
+}
+
+function identifier(value: unknown, pattern = /^[A-Za-z0-9_-]{1,128}$/): string | null {
+  return typeof value === "string" && pattern.test(value) ? value : null;
+}
+
+function endpoint(handler: (ctx: ActionCtx, request: Request) => Promise<Response>) {
+  return httpAction(async (ctx, request): Promise<Response> => {
+    try {
+      return await handler(ctx, request);
+    } catch {
+      return problem("service_unavailable");
+    }
+  });
+}
+
+async function account(ctx: ActionCtx, tokenHash: string): Promise<Response> {
+  const result = await ctx.runQuery(internal.accounts.getAccount, { tokenHash, now: Date.now() });
+  return result ? json(result) : problem("device_revoked");
+}
+
+http.route({ path: "/v1/activate", method: "POST", handler: endpoint(async (ctx, request) => {
+  const body = await readJson(request);
+  const code = textField(body?.code, 128);
+  const deviceName = textField(body?.deviceName, 100);
+  const agreementVersion = textField(body?.agreementVersion, 100);
+  const installationId = identifier(body?.installationId, /^[A-Za-z0-9_-]{32,128}$/);
+  if (!code || !deviceName || (body?.installationId !== undefined && !installationId)) return problem("invalid_request");
+  if (!agreementVersion) return problem("agreement_required");
+
+  // A private installation nonce lets the desktop recover a lost activation response.
+  const token = installationId
+    ? await hashCredential("pilingual-device-v1\n" + JSON.stringify([code, installationId]))
+    : newCredential();
+  const [codeHash, tokenHash] = await Promise.all([hashCredential(code), hashCredential(token)]);
+  const result = await ctx.runMutation(internal.accounts.activate, { codeHash, tokenHash, deviceName, agreementVersion });
+  return result.ok ? json({ token, ...result.value }) : problem(result.code);
+}) });
+
+http.route({ path: "/v1/account", method: "GET", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  return tokenHash ? account(ctx, tokenHash) : problem("device_revoked");
+}) });
+
+http.route({ path: "/v1/devices/code", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const code = newCredential(16);
+  const result = await ctx.runMutation(internal.accounts.rotateOperatorCode, { tokenHash, codeHash: await hashCredential(code) });
+  return result.ok ? json({ code }) : problem(result.code);
+}) });
+
+http.route({ path: "/v1/devices/revoke", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const id = identifier((await readJson(request))?.id);
+  if (!id) return problem("invalid_request");
+  const result = await ctx.runMutation(internal.accounts.revokeDevice, { tokenHash, deviceId: id });
+  return result.ok ? json(result.value.account) : problem(result.code);
+}) });
+
+http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const body = await readJson(request);
+  const requestId = identifier(body?.requestId);
+  const callId = identifier(body?.callId);
+  const voiceId = identifier(body?.voiceId);
+  const language = identifier(body?.language, /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/)?.toLowerCase();
+  const text = body?.text;
+  if (!requestId || !callId || !voiceId || !language || typeof text !== "string" || !text.trim()) {
+    return problem("invalid_request");
+  }
+  const byteCount = new TextEncoder().encode(text).byteLength;
+  if (byteCount > MAX_SPEECH_BYTES) return problem("invalid_request");
+  const key = process.env.FISH_API_KEY;
+  if (!key) return problem("voice_unavailable");
+  const result = await ctx.runMutation(internal.speech.reserve, {
+    tokenHash, requestId, callId, voiceId, byteCount, standardVoiceId: voiceId === "standard" ? standardVoice(language) : null,
+  });
+  if (!result.ok) return problem(result.code);
+
+  // Once forwarded, an interrupted or rejected synthesis can have been billed upstream.
+  const stream = await streamSpeech({ key, text, language, ...result.value }).catch(() => null);
+  if (!stream) return problem("voice_unavailable");
+  return new Response(stream, {
+    headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
+  });
+}) });
+
+const sampleMime = new Map([
+  ["wav", "audio/wav"], ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"], ["flac", "audio/flac"],
+]);
+
+http.route({ path: "/v1/voices", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  if (Number(request.headers.get("Content-Length")) > MAX_UPLOAD_BYTES) return problem("recording_too_large");
+  const body = await readJson(request, MAX_UPLOAD_BYTES);
+  const name = textField(body?.name, 80);
+  const filename = textField(body?.filename, 255);
+  const extension = filename?.split(".").pop()?.toLowerCase();
+  const mime = extension ? sampleMime.get(extension) : undefined;
+  const encoded = body?.audioBase64;
+  if (!name || !extension || !mime || !textField(body?.contentType, 128) || body?.consent !== true ||
+      typeof encoded !== "string" || !encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+    return problem("invalid_request");
+  }
+  const padding = encoded.endsWith("==") ? 2 : Number(encoded.endsWith("="));
+  if (encoded.length / 4 * 3 - padding > MAX_RECORDING_BYTES) return problem("recording_too_large");
+  const key = process.env.FISH_API_KEY;
+  if (!key) return problem("voice_unavailable");
+
+  const result = await ctx.runMutation(internal.clones.beginCreate, { tokenHash, name, consent: true });
+  if (!result.ok) return problem(result.code);
+  const provider = await (async () => {
+    const decoded = atob(encoded);
+    const bytes = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+    return createProviderVoice(key, name, new Blob([bytes], { type: mime }), extension);
+  })().catch(() => null);
+  await ctx.runMutation(internal.clones.finishCreate, {
+    id: result.value.id, ...(provider ?? { status: "failed" as const }),
+  });
+  return account(ctx, tokenHash);
+}) });
+
+http.route({ path: "/v1/voices/refresh", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const id = identifier((await readJson(request))?.id);
+  if (!id) return problem("invalid_request");
+  const result = await ctx.runQuery(internal.clones.getForRefresh, { tokenHash, voiceId: id });
+  if (!result.ok) return problem(result.code);
+  if (result.value.providerId) {
+    const key = process.env.FISH_API_KEY;
+    if (!key) return problem("voice_unavailable");
+    const status = await refreshProviderVoice(key, result.value.providerId).catch(() => null);
+    if (!status) return problem("voice_unavailable");
+    await ctx.runMutation(internal.clones.updateStatus, { id: result.value.id, status });
+  }
+  return account(ctx, tokenHash);
+}) });
+
+http.route({ path: "/v1/voices/delete", method: "POST", handler: endpoint(async (ctx, request) => {
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const id = identifier((await readJson(request))?.id);
+  if (!id) return problem("invalid_request");
+  const result = await ctx.runMutation(internal.clones.beginDelete, { tokenHash, voiceId: id });
+  if (!result.ok) return problem(result.code);
+  if (result.value.id && result.value.providerId) {
+    const key = process.env.FISH_API_KEY;
+    if (!key) return problem("voice_unavailable");
+    const deleted = await deleteProviderVoice(key, result.value.providerId).catch(() => false);
+    if (!deleted) return problem("voice_unavailable");
+    await ctx.runMutation(internal.clones.finishDelete, { id: result.value.id });
+  }
+  return account(ctx, tokenHash);
+}) });
+
+registerBillingRoutes(http);
+export default http;

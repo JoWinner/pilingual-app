@@ -1,5 +1,9 @@
 # Pi-lingual AirPods bench
 
+## Customer edition
+
+Use **Open-Pilingual-Customer.pyw** for the activation, call and account screens. The desktop development launch is available without provider credentials, but activation and managed voice need a configured service URL. See [user build deployment](docs/user-build-deployment.md) for Convex, Stripe and packaging. The original launcher below opens the developer control board.
+
 ## Control board
 
 Double-click **Open-Pilingual.pyw** in this folder. It opens the local control board in your default

@@ -206,7 +206,8 @@ def play(audio, rate, device, stopped, guard=None, *, language='en'):
 
 
 def dub(capture, recognizer, translate, voice, source, target, destination, stopped,
-        guard=None, denoiser=None, *, emit=ignore_event, cloud_voice=None, typed_pending=None):
+        guard=None, denoiser=None, *, emit=ignore_event, cloud_voice=None, typed_pending=None,
+        print_transcript=True):
     while not stopped.is_set():
         reply = None
         if typed_pending is not None:
@@ -247,7 +248,8 @@ def dub(capture, recognizer, translate, voice, source, target, destination, stop
             print(f'[{capture.label}] Empty translation; skipping.', flush=True)
             emit('warning', phrase=phrase, route=capture.label, message='Translation was empty.')
             continue
-        print(f'[{capture.label}] {spoken}\n[{capture.label}] Dub: {translated}', flush=True)
+        if print_transcript:
+            print(f'[{capture.label}] {spoken}\n[{capture.label}] Dub: {translated}', flush=True)
         playback_options = {'language': target} if guard and target != 'en' else {}
         try:
             with ExitStack() as stack:
@@ -291,7 +293,7 @@ def dub(capture, recognizer, translate, voice, source, target, destination, stop
 def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
              language='en', caller_language=None, model='base', stopped=None, emit=ignore_event,
              mic_allowed=allow_audio, cloud_voice=None, typed_pending=None,
-             outgoing_cloud=None, incoming_cloud=None):
+             outgoing_cloud=None, incoming_cloud=None, print_transcript=True):
     print('Loading both language directions...', flush=True)
     stopped = stopped if stopped is not None else Event()
     other = caller_language if caller_language is not None else default_caller(language)
@@ -344,10 +346,10 @@ def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
             jobs.extend([
                 pool.submit(dub, local, recognizer, outgoing_translation, outgoing_voice,
                             language, other, routes.to_caller, stopped, denoiser=denoiser, emit=emit,
-                            cloud_voice=outgoing_cloud, typed_pending=typed_pending),
+                            cloud_voice=outgoing_cloud, typed_pending=typed_pending, print_transcript=print_transcript),
                 pool.submit(dub, remote, recognizer, incoming_translation, incoming_voice,
                             other, language, routes.headphones, stopped, guard=guard, emit=emit,
-                            cloud_voice=incoming_cloud),
+                            cloud_voice=incoming_cloud, print_transcript=print_transcript),
             ])
             print('READY. Both directions are listening. Speak naturally and pause.\n'
                   'No Enter key or device switching. Ctrl+C stops both directions.\n'
