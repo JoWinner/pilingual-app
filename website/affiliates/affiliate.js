@@ -96,7 +96,7 @@ async function signOut() {
 
 function showSignIn(focus = true) {
   const mount = element("div");
-  setView("signin", "Sign in to Pilingual", [
+  setView("signin", "Affiliate account", [
     element("p", {}, "Use your account to create a referral code or check your earnings."),
     mount,
   ], focus);

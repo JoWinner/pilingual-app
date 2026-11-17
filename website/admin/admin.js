@@ -41,7 +41,7 @@ function gate(message, showAuth = false) {
       button("Check access again", () => checkOwnerSession(), "button subtle"))
     : showAuth ? form : null;
   view.replaceChildren(element("section", { class: "admin-gate" }, element("h1", {}, "Owner sign-in"),
-    element("p", {}, "Sign in with your Jofolio owner account and complete multi-factor authentication."),
+    element("p", {}, "Sign in with your Pilingual owner account and complete multi-factor authentication."),
     message ? feedback(message, true) : null, actions));
   if (actions === form) unmountSignIn = mountSignIn(client, form, `/admin/${location.search}`);
 }
@@ -96,7 +96,7 @@ async function call(kind, path, args = {}) {
 
 function ownerDenied(code) {
   if (code !== "owner_mfa_required") {
-    gate("Sign in with your Jofolio owner account.", true);
+    gate("Sign in with your Pilingual owner account.", true);
     return;
   }
   gate(undefined, true);
@@ -581,7 +581,7 @@ async function checkOwnerSession() {
   } catch (error) {
     if (version !== renderVersion) return;
     if (["owner_access_required", "owner_mfa_required"].includes(error.code)) ownerDenied(error.code);
-    else gate("Owner sign-in could not be confirmed. Try again with your Jofolio owner account.", true);
+    else gate("Owner sign-in could not be confirmed. Try again with your Pilingual owner account.", true);
   }
 }
 
