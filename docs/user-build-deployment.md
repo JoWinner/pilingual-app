@@ -54,3 +54,9 @@ The portable ZIP builder in `scripts/build_customer.py` remains available for de
 - Windows Installer validation completed with expected ICE91 warnings for a product intentionally restricted to per-user installation. The artifact is unsigned.
 - The full application launch check was rejected by automatic approval review with a generic policy rejection. Interactive startup and a call from the installed build remain unverified. The engine check and install/uninstall checks completed separately.
 - The 47 Python tests and 20 backend tests pass. Browser checks cover policy links at four widths, the Windows agreement dialog, and required acceptance of annual and monthly renewals before checkout. The published policy routes and support links respond successfully on the public domain.
+
+### Production installer build on 17 November 2026
+
+The owner requested an unsigned Production installer and deferred publisher signing and the Piper license review. The resulting `Pilingual-Setup.msi` is version 1.0.0, points to `https://zany-gecko-174.convex.site`, and retains Piper for offline speech. It contains 267,918,894 bytes. Its SHA-256 is `eebd9688d4000134a3cd26a7b9e69889527f88cd677471d006cfe7a7a9d0bc2e`.
+
+Verified the native setup wizard, product identity, minimum Windows condition, live service configuration, bundled policies, private runtime file exclusions, and checksum. Windows Installer validation completed with expected per-user ICE91 warnings. Production binary execution and the Production install/uninstall test were rejected by automatic approval review with generic policy rejections and remain unverified. This does not change the completed Preview runtime and install/uninstall test evidence above. No public download was published as part of this build.
