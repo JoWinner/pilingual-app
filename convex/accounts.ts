@@ -1,6 +1,6 @@
 import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { AGREEMENT_VERSION, hashCredential, newCredential } from "./credentials";
 import { failure, success, type ApiError } from "./responses";
@@ -52,6 +52,8 @@ export async function createDevice(ctx: MutationCtx, args: {
   role: Infer<typeof deviceRole>;
   agreementVersion: string;
   now: number;
+  installationHash?: string;
+  memberId?: Id<"companyMembers">;
 }): Promise<Doc<"devices"> | null> {
   const { company, name, tokenHash, role, agreementVersion, now } = args;
   const active = await activeDevices(ctx, company).take(company.deviceLimit);
@@ -59,6 +61,7 @@ export async function createDevice(ctx: MutationCtx, args: {
 
   const deviceId = await ctx.db.insert("devices", {
     companyId: company._id, name, tokenHash, role, agreementVersion, agreementAcceptedAt: now,
+    installationHash: args.installationHash, memberId: args.memberId,
   });
   return ctx.db.get(deviceId);
 }
@@ -120,7 +123,7 @@ export const activate = internalMutation({
       return failure("invalid_code");
     }
     const company = await ctx.db.get(code.companyId);
-    if (!company) return failure("invalid_code");
+    if (!company || company.clerkManaged) return failure("invalid_code");
 
     if (company.licenseExpiresAt <= now && code.role !== "admin") return failure("license_expired");
     const device = await createDevice(ctx, {
@@ -185,31 +188,35 @@ export const revokeDevice = internalMutation({
   },
 });
 
+export async function issuePcRecovery(ctx: MutationCtx, { companyId, deviceId, codeHash }: {
+  companyId: Id<"companies">; deviceId: Id<"devices">; codeHash: string;
+}) {
+  const company = await ctx.db.get(companyId);
+  const lost = await ctx.db.get(deviceId);
+  if (!company || company.clerkManaged || lost?.companyId !== companyId || lost.role !== "admin") {
+    throw new Error("Choose the company and its lost administrator PC.");
+  }
+  const now = Date.now();
+  const devices = await activeDevices(ctx, company).take(company.deviceLimit);
+  if (devices.some((device) => device._id !== deviceId && device.role === "admin")) {
+    throw new Error("Another administrator PC is already active for this company.");
+  }
+  const previous = await ctx.db.query("activationCodes").withIndex("by_companyId_and_role_and_revokedAt", (q) =>
+    q.eq("companyId", companyId).eq("role", "admin").eq("revokedAt", undefined)).take(2);
+  for (const code of previous) await ctx.db.patch(code._id, { revokedAt: now });
+  const operatorCode = await ctx.db.query("activationCodes").withIndex("by_companyId_and_role_and_revokedAt", (q) =>
+    q.eq("companyId", companyId).eq("role", "operator").eq("revokedAt", undefined)).unique();
+  if (operatorCode) await ctx.db.patch(operatorCode._id, { revokedAt: now });
+  if (lost.revokedAt === undefined) await ctx.db.patch(deviceId, { revokedAt: now });
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+  await ctx.db.insert("activationCodes", { companyId, codeHash, role: "admin", expiresAt });
+  return expiresAt;
+}
+
 export const recoverAdminWithCode = internalMutation({
   args: { companyId: v.id("companies"), deviceId: v.id("devices"), codeHash: v.string() },
   returns: v.number(),
-  handler: async (ctx, { companyId, deviceId, codeHash }) => {
-    const company = await ctx.db.get(companyId);
-    const lost = await ctx.db.get(deviceId);
-    if (!company || lost?.companyId !== companyId || lost.role !== "admin") {
-      throw new Error("Choose the company and its lost administrator PC.");
-    }
-    const now = Date.now();
-    const devices = await activeDevices(ctx, company).take(company.deviceLimit);
-    if (devices.some((device) => device._id !== deviceId && device.role === "admin")) {
-      throw new Error("Another administrator PC is already active for this company.");
-    }
-    const previous = await ctx.db.query("activationCodes").withIndex("by_companyId_and_role_and_revokedAt", (q) =>
-      q.eq("companyId", companyId).eq("role", "admin").eq("revokedAt", undefined)).take(2);
-    for (const code of previous) await ctx.db.patch(code._id, { revokedAt: now });
-    const operatorCode = await ctx.db.query("activationCodes").withIndex("by_companyId_and_role_and_revokedAt", (q) =>
-      q.eq("companyId", companyId).eq("role", "operator").eq("revokedAt", undefined)).unique();
-    if (operatorCode) await ctx.db.patch(operatorCode._id, { revokedAt: now });
-    if (lost.revokedAt === undefined) await ctx.db.patch(deviceId, { revokedAt: now });
-    const expiresAt = now + 24 * 60 * 60 * 1000;
-    await ctx.db.insert("activationCodes", { companyId, codeHash, role: "admin", expiresAt });
-    return expiresAt;
-  },
+  handler: issuePcRecovery,
 });
 
 export const recoverAdmin = internalAction({

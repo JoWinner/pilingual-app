@@ -36,15 +36,17 @@ let currentView;
 let languageNames = new Map();
 let preview;
 let closed = false;
-let checkoutOpened = false;
+let signInPending = false;
 let claimBusy = false;
 let balanceBlocked = '';
-let pendingOrder;
 let lastVoiceIssue;
 
 const errorMessages = {
   activation_limit: 'Your company has used all its PC activations. Ask your administrator to free a spot.',
-  device_revoked: 'This PC’s activation was revoked. Ask your administrator for a new code.',
+  device_revoked: 'This PC’s access was revoked. Sign in again to continue.',
+  desktop_request_expired: 'The sign-in request expired. Start a new one to continue.',
+  desktop_request_not_found: 'The sign-in request is no longer available. Start a new one to continue.',
+  desktop_request_unavailable: 'This sign-in could not finish. Start a new request in Pilingual.',
   license_expired: 'Your company license has expired. Ask your administrator to review the renewal.',
   voice_limit_reached: 'Your company has used its monthly voice allowance. Switch to offline voice to keep translating.',
   voice_inactive: 'Managed voice is unavailable. You can still use offline voice.',
@@ -386,8 +388,9 @@ function renderAccount() {
   const expired = status === 'expired';
   const revoked = status === 'revoked';
   const blocked = !account?.voiceActive || !canCall();
-  message('activation-details', expired ? 'Your company license has expired. You can activate with another code.' :
-    revoked ? errorMessages.device_revoked : 'Enter the license code from your company administrator.');
+  message('activation-details', expired ? errorMessages.license_expired :
+    revoked ? errorMessages.device_revoked :
+      'Sign in using your browser to connect this PC to your company. If your company hasn’t purchased a license yet, you can buy one there.');
   byId('manage-license').hidden = !account?.isAdmin || !expired;
   byId('billing').hidden = !account?.isAdmin || revoked;
   if (byId('billing').hidden) byId('billing-link').hidden = true;
@@ -695,13 +698,14 @@ function openBilling() {
 }
 
 function hideActivationCode() {
+  byId('copy-code').hidden = true;
   byId('hide-code').hidden = true;
   message('new-code-message', '');
 }
 
 async function revokeDevice(device) {
   if (!await confirmAction('Revoke this PC’s access?',
-    device.name + ' will need to activate again to use Pilingual.', 'Revoke access')) return;
+    device.name + ' will need to sign in again to use Pilingual.', 'Revoke access')) return;
   await accountAction('devices/revoke', {id: device.id}, 'account-message',
     'Revoking access…', 'Couldn’t revoke access. Try again.',
     () => message('account-message', 'Access revoked.'));
@@ -719,57 +723,108 @@ async function clearHistory() {
     });
 }
 
-function openExternal(value, link) {
+function setExternalLink(value, link, allowLocal = false) {
   const target = new URL(value);
-  if (target.protocol !== 'https:' || target.username || target.password) throw new Error('unsafe_destination');
+  const isLocal = allowLocal && target.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(target.hostname);
+  if ((target.protocol !== 'https:' && !isLocal) || target.username || target.password) throw new Error('unsafe_destination');
   link.href = target.href;
   link.hidden = false;
+}
+
+function openExternal(value, link) {
+  setExternalLink(value, link);
   link.click();
 }
 
-async function claimCheckout(visible = false) {
+function showPendingSignIn(value) {
+  const link = byId('sign-in-link');
+  if (value) setExternalLink(value, link, true);
+  else {
+    link.hidden = true;
+    link.removeAttribute('href');
+  }
+  signInPending = Boolean(value);
+  byId('check-sign-in').hidden = !signInPending;
+  byId('sign-in-fields').hidden = signInPending;
+}
+
+async function claimSignIn(manual = false) {
   if (claimBusy || accountBusy || closed) return;
   claimBusy = true;
   accountVersion++;
-  byId('claim').disabled = true;
-  if (visible) message('checkout-message', 'Checking for your purchase…');
+  byId('check-sign-in').disabled = true;
+  if (manual) message('activation-message', 'Checking sign-in…');
   try {
-    const result = await request('checkout/claim', {});
-    const purchased = result && Object.hasOwn(result, 'account') ? result.account : result;
-    if (purchased?.companyName) {
-      setAccount(purchased);
-      checkoutOpened = false;
-      message('checkout-message', '');
-      location.hash = 'account';
-    } else if (visible) {
-      message('checkout-message', 'Purchase is still pending. Check again after completing payment.');
+    const result = await request('desktop/claim', {});
+    if (result?.companyName) {
+      showPendingSignIn(null);
+      setAccount(result);
+      message('activation-message', '');
+      location.hash = 'call';
+    } else if (manual) {
+      message('activation-message', 'Waiting for you to finish sign-in in your browser.');
     }
   } catch (error) {
-    if (visible) message('checkout-message', errorMessages[error.message] || 'Couldn’t check your purchase. Try again.');
+    if (['desktop_request_expired', 'desktop_request_not_found', 'desktop_request_unavailable',
+      'activation_limit', 'license_expired', 'device_revoked'].includes(error.message)) {
+      showPendingSignIn(null);
+      message('activation-message', errorMessages[error.message]);
+    } else if (manual) {
+      message('activation-message', errorMessages[error.message] || 'Couldn’t check sign-in. Try again.');
+    }
   } finally {
     claimBusy = false;
-    byId('claim').disabled = false;
+    byId('check-sign-in').disabled = false;
     render();
   }
 }
+
+async function resumeSignIn() {
+  try {
+    const pending = await request('desktop/pending');
+    if (pending?.url && !accountBusy) {
+      showPendingSignIn(pending.url);
+      message('activation-message', 'Waiting for you to finish sign-in in your browser.');
+      await claimSignIn();
+    }
+  } catch {
+    // Starting sign-in remains available if the local resume check is unavailable.
+  }
+}
+
+byId('sign-in').addEventListener('submit', event => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  if (submit.disabled || signInPending) return;
+  submit.disabled = true;
+  accountAction('desktop/start', {agreementVersion: termsVersion}, 'activation-message',
+    'Preparing sign-in…', 'Couldn’t open sign-in. Try again.', result => {
+      showPendingSignIn(result.url);
+      byId('sign-in-link').click();
+      byId('sign-in-link').focus();
+      message('activation-message', 'Finish signing in through your browser. This PC will connect automatically.');
+    }).finally(() => { submit.disabled = false; });
+});
+byId('check-sign-in').addEventListener('click', () => claimSignIn(true));
 
 byId('activation').addEventListener('submit', event => {
   event.preventDefault();
   const form = event.currentTarget;
   const code = form.elements.code.value.trim();
   if (!code) {
-    message('activation-message', 'Enter your license code.');
+    message('recovery-message', 'Enter your recovery code.');
     form.elements.code.focus();
     return;
   }
   const submit = form.querySelector('button[type="submit"]');
   if (submit.disabled) return;
   submit.disabled = true;
-  accountAction('activate', {code, agreementVersion: termsVersion}, 'activation-message', 'Activating this PC…',
-    'Couldn’t activate this PC. Check the license code and try again.', result => {
+  accountAction('activate', {code, agreementVersion: termsVersion}, 'recovery-message', 'Restoring access…',
+    'Couldn’t restore access. Check the recovery code and try again.', result => {
       setAccount(result);
+      showPendingSignIn(null);
       form.reset();
-      message('activation-message', '');
+      message('recovery-message', '');
       location.hash = 'call';
     }).finally(() => { submit.disabled = false; });
 });
@@ -851,13 +906,25 @@ byId('clear-history').addEventListener('click', clearHistory);
 byId('billing').addEventListener('click', openBilling);
 byId('manage-license').addEventListener('click', openBilling);
 byId('hide-code').addEventListener('click', hideActivationCode);
+byId('copy-code').addEventListener('click', async () => {
+  const invitation = byId('new-code-message').textContent;
+  if (!invitation) return;
+  try {
+    await navigator.clipboard.writeText(invitation);
+    message('account-message', 'Invitation copied.');
+  } catch {
+    message('account-message', 'Select and copy the invitation shown below.');
+  }
+});
 byId('new-code').addEventListener('click', async () => {
-  if (!await confirmAction('Generate a new activation code?',
-    'The previous code will stop working for new activations. Registered PCs keep their access.', 'Generate code')) return;
+  if (!await confirmAction('Create a team invitation?',
+    'Your teammate can use this invitation to join your company in Pilingual.', 'Create invitation')) return;
+  hideActivationCode();
   await accountAction('devices/code', {}, 'new-code-message',
-    'Generating activation code…', 'Couldn’t generate a code. Try again.', result => {
+    'Creating invitation…', 'Couldn’t create an invitation. Try again.', result => {
       if (!result?.code) throw new Error('request_failed');
       message('new-code-message', result.code);
+      byId('copy-code').hidden = false;
       byId('hide-code').hidden = false;
     });
 });
@@ -902,45 +969,6 @@ for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => byId(close.dataset.close).close());
 }
 
-byId('checkout').addEventListener('submit', event => {
-  event.preventDefault();
-  const fields = event.currentTarget.elements;
-  const companyName = fields.companyName.value.trim();
-  const email = fields.email.value.trim();
-  const partnerCode = fields.partnerCode.value.trim();
-  if (!companyName || !email) {
-    message('checkout-message', 'Enter your company name and billing email.');
-    return;
-  }
-  const submit = event.currentTarget.querySelector('button[type="submit"]');
-  if (submit.disabled) return;
-  submit.disabled = true;
-  accountAction('checkout/quote', {partnerCode},
-    'checkout-message', 'Checking pricing…', 'Couldn’t load your order. Try again.', quote => {
-      pendingOrder = {companyName, email, partnerCode, agreementVersion: termsVersion};
-      message('checkout-message', '');
-      message('order-message', '');
-      byId('order-initial').textContent = amountLabel(quote.initialAmount);
-      byId('order-monthly').textContent = amountLabel(quote.monthlyAmount) + '/month';
-      byId('order-annual').textContent = amountLabel(quote.annualAmount) + '/year';
-      byId('order-dialog').showModal();
-    }).finally(() => { submit.disabled = false; });
-});
-
-byId('send-order').addEventListener('click', event => {
-  const submit = event.currentTarget;
-  if (!pendingOrder || submit.disabled) return;
-  submit.disabled = true;
-  accountAction('checkout', pendingOrder, 'order-message', 'Preparing checkout…', 'Couldn’t open checkout. Try again.', result => {
-    openExternal(result.url, byId('checkout-link'));
-    checkoutOpened = true;
-    byId('order-dialog').close();
-    message('checkout-message', 'Complete your purchase in the checkout tab, then return to Pilingual.');
-  }).finally(() => { submit.disabled = false; });
-});
-byId('order-dialog').addEventListener('close', () => { pendingOrder = null; });
-byId('claim').addEventListener('click', () => claimCheckout(true));
-
 window.addEventListener('hashchange', () => {
   localNotice = '';
   render();
@@ -948,13 +976,14 @@ window.addEventListener('hashchange', () => {
 });
 window.addEventListener('focus', () => {
   refreshAccount();
-  if (checkoutOpened) claimCheckout();
+  if (signInPending) claimSignIn();
 });
 render();
 refreshAccount();
 refreshState();
+resumeSignIn();
 setInterval(refreshState, 900);
 setInterval(refreshAccount, 15000);
 setInterval(() => {
-  if (checkoutOpened && document.visibilityState === 'visible') claimCheckout();
+  if (signInPending) claimSignIn();
 }, 3500);

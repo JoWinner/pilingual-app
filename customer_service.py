@@ -71,7 +71,10 @@ class WindowsVault:
 ERROR_MESSAGES = {
     "activation_limit": "Your company has used all its PC activations. Ask your administrator to free a spot.",
     "license_expired": "Your Pilingual license has expired. Ask your administrator to renew it.",
-    "device_revoked": "This PC needs to be activated again.",
+    "device_revoked": "This PC needs to sign in again.",
+    "desktop_request_expired": "Your sign-in request expired. Start a new one to continue.",
+    "desktop_request_not_found": "Your sign-in request is no longer available. Start a new one to continue.",
+    "desktop_request_unavailable": "This sign-in could not finish. Start a new request in Pilingual.",
     "voice_inactive": "Managed voice is unavailable on your plan. Choose Offline voice to continue.",
     "voice_limit_reached": "Your shared voice allowance is used up. Choose Offline voice to continue.",
     "invalid_code": "That license code could not be used. Check it and try again.",
@@ -102,7 +105,7 @@ class CustomerService:
         if authenticated:
             token = self.credentials.get("token")
             if not token:
-                raise ServiceError("Activate this PC first.", 401, "device_revoked")
+                raise ServiceError("Sign in to this PC first.", 401, "device_revoked")
             headers["Authorization"] = "Bearer " + token
         data = None
         if body is not None:
@@ -151,8 +154,64 @@ class CustomerService:
         account = result.get("account") if isinstance(result, dict) else None
         if not isinstance(token, str) or not token or not isinstance(account, dict):
             raise ServiceError("Activation could not be confirmed. Try again.", 502)
-        self._save({"token": token})
+        saved = {"token": token}
+        if "installationId" in self.credentials:
+            saved["installationId"] = self.credentials["installationId"]
+        self._save(saved)
         return account
+
+    def pending_sign_in(self):
+        with self.lock:
+            url = self.credentials.get("desktopSignIn", {}).get("url")
+            return {"url": url} if url else None
+
+    def start_sign_in(self, body):
+        with self.lock:
+            agreement = body.get("agreementVersion")
+            if agreement != AGREEMENT_VERSION:
+                raise ServiceError("Read and accept the current user agreement to continue.")
+            pending = self.credentials.get("desktopSignIn", {})
+            if pending.get("agreementVersion") == agreement and pending.get("url"):
+                return {"url": pending["url"]}
+            installation = self.credentials.get("installationId") or secrets.token_urlsafe(32)
+            if pending.get("agreementVersion") != agreement:
+                pending = {"claimSecret": secrets.token_urlsafe(32), "agreementVersion": agreement}
+                self._save(self.credentials | {"installationId": installation, "desktopSignIn": pending})
+            try:
+                result = self.request("/v1/desktop/start", self._device(pending | {"installationId": installation}),
+                                      authenticated=False)
+            except ServiceError as error:
+                if error.code == "desktop_request_expired":
+                    self._save({key: value for key, value in self.credentials.items() if key != "desktopSignIn"})
+                raise
+            url = result.get("url") if isinstance(result, dict) else None
+            request_id = result.get("requestId") if isinstance(result, dict) else None
+            if not isinstance(url, str) or not isinstance(request_id, str) or not request_id:
+                raise ServiceError("Sign-in could not be started. Try again.", 502)
+            parts = urlsplit(url)
+            if (not parts.hostname or parts.username or parts.password or
+                    (parts.scheme != "https" and not
+                     (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")))):
+                raise ServiceError("Pilingual returned an invalid sign-in address.", 502)
+            pending = pending | {"requestId": request_id, "url": url}
+            self._save(self.credentials | {"desktopSignIn": pending})
+            return {"url": url}
+
+    def claim_sign_in(self):
+        with self.lock:
+            pending = self.credentials.get("desktopSignIn", {})
+            if "requestId" not in pending:
+                return None
+            try:
+                result = self.request("/v1/desktop/claim", {
+                    key: pending[key] for key in ("requestId", "claimSecret")
+                }, authenticated=False)
+            except ServiceError as error:
+                if error.code in {"desktop_request_expired", "desktop_request_not_found", "desktop_request_unavailable", "device_revoked",
+                                  "activation_limit", "license_expired"}:
+                    self._save({key: value for key, value in self.credentials.items() if key != "desktopSignIn"})
+                raise
+            return self._activated(result) if result is not None else None
 
     def activate(self, body):
         with self.lock:

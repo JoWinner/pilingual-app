@@ -2,15 +2,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { convexTest } from "convex-test";
 import Stripe from "stripe";
-import { internal } from "./convex/_generated/api.js";
+import { api, internal } from "./convex/_generated/api.js";
 import schema from "./convex/schema.ts";
 import { addCalendarMonth, commissionInCents, paidInvoiceCoverage } from "./convex/billingPolicy.ts";
 
 const modules = {
   "./convex/_generated/api.js": () => import("./convex/_generated/api.js"),
   "./convex/http.ts": () => import("./convex/http.ts"),
+  "./convex/desktop.ts": () => import("./convex/desktop.ts"),
   "./convex/accounts.ts": () => import("./convex/accounts.ts"),
   "./convex/billingState.ts": () => import("./convex/billingState.ts"),
+  "./convex/affiliateState.ts": () => import("./convex/affiliateState.ts"),
+  "./convex/affiliateAuth.ts": () => import("./convex/affiliateAuth.ts"),
+  "./convex/settlement.ts": () => import("./convex/settlement.ts"),
 };
 
 test("the included month clamps to the last day of shorter months", () => {
@@ -51,7 +55,7 @@ test("only a paid invoice with the expected recurring price advances coverage", 
   assert.equal(paidInvoiceCoverage(invoice, "price_voice"), null);
 });
 
-test("signed Stripe checkout, renewals, and refunds update access and commission once", async (context) => {
+test("verified affiliate sees the same signed Stripe checkout, renewals, and refunds as the owner", async (context) => {
   const { mock } = context;
   const now = Date.UTC(2027, 0, 31, 11);
   mock.timers.enable({ apis: ["Date"], now });
@@ -63,6 +67,10 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
     STRIPE_VOICE_MONTHLY_PRICE_ID: "price_voice",
     STRIPE_PARTNER_INITIAL_COUPON_ID: "coupon_once",
     PILINGUAL_DEFAULT_DEVICE_LIMIT: "4",
+    PORTAL_ORIGIN: "https://sandbox.example.com",
+    CLERK_SECRET_KEY: "sk_test_fixture",
+    CLERK_JWT_ISSUER_DOMAIN: "https://clerk.example",
+    ADMIN_OWNER_SUBJECT: "user_owner",
   };
   const prior = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -73,12 +81,17 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
     }
   });
   const t = convexTest(schema, modules);
-  await t.mutation(internal.billingState.setPartner, { code: "EAR", enabled: true });
+  await t.mutation(internal.settlement.backfill, {});
+  const person = (subject, extra = {}) => t.withIdentity({
+    issuer: env.CLERK_JWT_ISSUER_DOMAIN, azp: env.PORTAL_ORIGIN, sid: "sess_fixture", subject, ...extra,
+  });
+  const owner = person(env.ADMIN_OWNER_SUBJECT, { pilingual_role: "owner", fva: [0, 0] });
+  const buyer = person("user_buyer");
+  const partner = person("user_partner");
   const post = (route, data, headers = {}) => t.fetch(route, { method: "POST", headers, body: JSON.stringify(data) });
   const quote = async (partnerCode) => (await post("/v1/checkout/quote", { partnerCode })).json();
   assert.equal((await post("/v1/checkout/quote", { partnerCode: "wrong" })).status, 400);
   assert.equal((await quote()).initialAmount, 45_000);
-  assert.equal((await quote(" ear ")).initialAmount, 40_500);
 
   const annualEnd = Date.UTC(2028, 0, 31, 11);
   const voiceStart = Date.UTC(2027, 1, 28, 11);
@@ -100,6 +113,14 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
   context.after(() => { globalThis.fetch = originalFetch; });
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
+    if (url.hostname === "api.clerk.com") {
+      const id = url.pathname.split("/").at(-1);
+      assert.ok(["user_buyer", "user_partner"].includes(id));
+      const email_address = id === "user_buyer" ? "buyer@example.com" : "ear@example.com";
+      return Response.json({ id, primary_email_address_id: "addr", email_addresses: [
+        { id: "addr", email_address, verification: { status: "verified" } },
+      ] });
+    }
     assert.equal(url.hostname, "api.stripe.com");
     const params = new URLSearchParams(String(init.body ?? ""));
     const reply = (data) => Response.json(data);
@@ -147,22 +168,44 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
     }
   };
 
+  const code = await partner.action(api.affiliateAuth.register, {
+    name: "Ear Partner", code: "ear", agreementVersion: "pilingual-affiliate-clerk-2026-11-16",
+  });
+  assert.equal(code, "EAR");
+  assert.equal((await quote(" ear ")).initialAmount, 40_500);
+  async function assertCommission(amount, entries) {
+    const affiliate = await partner.query(api.affiliateState.earnings, { code, paginationOpts: { numItems: 20, cursor: null } });
+    const admin = await owner.query(api.settlement.ownerEarnings, { code, paginationOpts: { numItems: 20, cursor: null } });
+    assert.equal(affiliate.ready, true);
+    assert.equal(admin.ready, true);
+    assert.equal(affiliate.summary.available, amount);
+    assert.deepEqual(affiliate.summary, admin.summary);
+    assert.deepEqual(affiliate.entries.map((entry) => entry.earned).sort((a, b) => b - a), entries);
+    assert.deepEqual(affiliate.entries, admin.entries.map(({ invoiceId, stripeInvoiceId, ...publicEntry }) => publicEntry));
+    assert.doesNotMatch(JSON.stringify(affiliate), /customer|invoiceId|buyer@example.com|cus_1/);
+  }
+  await assertCommission(0, []);
+
   const secret = "a".repeat(43);
   const details = {
-    companyName: "Example", email: "buyer@example.com", deviceName: "Owner PC", claimSecret: secret,
-    agreementVersion: "pilingual-user-2026-11-16", partnerCode: "EAR",
+    deviceName: "Owner PC", claimSecret: secret, installationId: "i".repeat(43),
+    agreementVersion: "pilingual-user-2026-11-16",
   };
-  const started = await post("/v1/checkout", details);
+  const started = await post("/v1/desktop/start", details);
   assert.equal(started.status, 200, await started.clone().text());
-  const { checkoutId, url } = await started.json();
+  const { requestId } = await started.json();
+  const order = { requestId, companyName: "Example", partnerCode: code };
+  await assert.rejects(t.action(api.desktop.checkout, order), /sign_in_required/);
+  const url = await buyer.action(api.desktop.checkout, order);
   assert.equal(url, session.url);
   assert.equal(checkoutWrites[0].get("line_items[0][price]"), "price_annual");
   assert.equal(checkoutWrites[0].get("discounts[0][coupon]"), "coupon_once");
   assert.match(checkoutWrites[0].get("custom_text[submit][message]"), /4 registered Windows PCs/);
-  assert.deepEqual(await (await post("/v1/checkout", details)).json(), { checkoutId, url });
+  assert.equal(await buyer.action(api.desktop.checkout, order), url);
   assert.equal(checkoutWrites.length, 1);
-  assert.equal((await post("/v1/checkout", { ...details, companyName: "Changed" })).status, 409);
-  const claim = (claimSecret = secret) => post("/v1/checkout/claim", { checkoutId, claimSecret });
+  await assert.rejects(buyer.action(api.desktop.checkout, { ...order, companyName: "Changed" }), /checkout_conflict/);
+  await assert.rejects(partner.query(api.desktop.status, { requestId }), /desktop_request_unavailable/);
+  const claim = (claimSecret = secret) => post("/v1/desktop/claim", { requestId, claimSecret });
   assert.equal((await claim("b".repeat(43))).status, 404);
   assert.equal(await (await claim()).json(), null);
 
@@ -183,6 +226,7 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
   assert.equal((await sendEvent(event("checkout.session.async_payment_succeeded", { id: session.id }))).status, 204);
   assert.equal((await sendEvent(checkoutEvent)).status, 204);
   assert.equal(voiceWrites.length, 1);
+  await assertCommission(4_050, [4_050]);
   assert.equal(voiceWrites[0].get("trial_end"), String(voiceStart / 1000));
   assert.equal(voiceWrites[0].get("items[0][price]"), "price_voice");
   const activated = await (await claim()).json();
@@ -194,12 +238,18 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
   assert.equal((await post("/v1/billing", {})).status, 401);
   assert.equal((await post("/v1/billing", {}, { Authorization: `Bearer ${activated.token}` })).status, 200);
 
+  const account = async () => ({
+    account: await (await t.fetch("/v1/account", { headers: { Authorization: `Bearer ${activated.token}` } })).json(),
+  });
   mock.timers.setTime(voiceStart + 1000);
   assert.equal((await sendEvent(event("invoice.payment_failed", voiceInvoice, "evt_failed"))).status, 204);
-  assert.equal((await (await claim()).json()).account.voiceActive, false);
-  assert.equal((await sendEvent(event("invoice.paid", voiceInvoice, "evt_paid_voice"))).status, 204);
-  assert.equal((await (await claim()).json()).account.resetAt, new Date(voiceEnd).toISOString());
+  assert.equal((await account()).account.voiceActive, false);
+  const voiceEvent = event("invoice.paid", voiceInvoice, "evt_paid_voice");
+  assert.equal((await sendEvent(voiceEvent)).status, 204);
+  assert.equal((await sendEvent(voiceEvent)).status, 204);
+  assert.equal((await account()).account.resetAt, new Date(voiceEnd).toISOString());
   assert.equal((await sendEvent(event("invoice.paid", voiceInvoice, "evt_paid_voice_duplicate"))).status, 204);
+  await assertCommission(4_440, [4_050, 390]);
   assert.equal((await sendEvent(event("invoice.paid", annualRenewal, "evt_paid_annual"))).status, 204);
   const commission = async () => (await t.run((ctx) => ctx.db.query("billingInvoices").collect()))
     .map(({ commissionAmount }) => commissionAmount);
@@ -212,11 +262,14 @@ test("signed Stripe checkout, renewals, and refunds update access and commission
   refunds[0].status = "succeeded";
   assert.equal((await sendEvent(event("charge.refunded", charge, "evt_partial_refund"))).status, 204);
   assert.deepEqual(await commission(), [4_050, 280, 4_500]);
+  await assertCommission(8_830, [4_500, 4_050, 280]);
   refunds.push({ status: "succeeded", amount: 2_800 });
   assert.equal((await sendEvent(event("charge.refunded", charge, "evt_full_refund"))).status, 204);
   assert.equal((await sendEvent(event("charge.refunded", charge, "evt_stale_refund"))).status, 204);
   assert.deepEqual(await commission(), [4_050, 0, 4_500]);
-  const refunded = await (await claim()).json();
+  await assertCommission(8_550, [4_500, 4_050, 0]);
+  mock.timers.setTime(voiceStart + 2000);
+  const refunded = await account();
   assert.equal(refunded.account.voiceActive, false);
   assert.equal(refunded.account.licenseStatus, "active");
   assert.equal(refunded.account.devices.length, 1);

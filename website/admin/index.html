@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#1947b4">
+  <title>Admin | Pilingual</title>
+  <link rel="icon" href="/assets/pilingual-logo.png">
+  <link rel="stylesheet" href="/site.css">
+  <link rel="stylesheet" href="/portal.css">
+  <script type="module" src="/admin/admin.js"></script>
+</head>
+<body class="portal admin">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/admin"><img src="/assets/pilingual-logo.png" alt="" width="55" height="34">Pilingual Admin</a>
+    <p class="environment" data-environment>Sandbox</p>
+    <button type="button" class="button light" id="sign-out" hidden>Sign out</button>
+  </header>
+  <div class="admin-shell">
+    <nav id="admin-nav" aria-label="Admin navigation" hidden>
+      <a href="?view=overview">Overview</a>
+      <a href="?view=companies">Companies</a>
+      <a href="?view=billing">Billing</a>
+      <a href="?view=voice">Voice usage</a>
+      <a href="?view=affiliates">Affiliates</a>
+      <a href="?view=activity">Activity</a>
+    </nav>
+    <main id="main" tabindex="-1">
+      <div id="admin-view">
+        <section class="admin-gate">
+          <h1>Owner sign-in</h1>
+          <p>Sign in with your Jofolio owner account and complete multi-factor authentication.</p>
+          <p role="status">Connecting to the sign-in service…</p>
+        </section>
+      </div>
+      <noscript><p>Enable JavaScript to sign in to Pilingual Admin.</p></noscript>
+    </main>
+  </div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"></dialog>
+</body>
+</html>

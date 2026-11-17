@@ -1,6 +1,10 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { billingTables } from "./billingSchema";
+import { affiliateTables } from "./affiliateSchema";
+import { settlementTables } from "./settlementSchema";
+import { adminTables } from "./adminSchema";
+import { desktopTables } from "./desktopSchema";
 
 export const deviceRole = v.union(v.literal("admin"), v.literal("operator"));
 export const cloneStatus = v.union(v.literal("ready"), v.literal("processing"), v.literal("failed"));
@@ -8,17 +12,26 @@ export const voiceModel = v.union(v.literal("drama-3"), v.literal("s2.1-pro"));
 
 export default defineSchema({
   ...billingTables,
+  ...adminTables,
+  ...desktopTables,
+  ...affiliateTables,
+  ...settlementTables,
   companies: defineTable({
     name: v.string(),
     contactEmail: v.optional(v.string()),
     agreementVersion: v.optional(v.string()),
     agreementAcceptedAt: v.optional(v.number()),
     stripeCustomerId: v.optional(v.string()),
+    clerkManaged: v.optional(v.boolean()),
     deviceLimit: v.number(),
     licenseExpiresAt: v.number(),
     voiceStartsAt: v.optional(v.number()),
     voiceExpiresAt: v.optional(v.number()),
-  }).index("by_stripeCustomerId", ["stripeCustomerId"]),
+  })
+    .index("by_stripeCustomerId", ["stripeCustomerId"])
+    .index("by_contactEmail", ["contactEmail"])
+    .index("by_licenseExpiresAt", ["licenseExpiresAt"])
+    .searchIndex("search_name", { searchField: "name" }),
   activationCodes: defineTable({
     companyId: v.id("companies"),
     codeHash: v.string(),
@@ -32,6 +45,8 @@ export default defineSchema({
   devices: defineTable({
     companyId: v.id("companies"),
     tokenHash: v.string(),
+    installationHash: v.optional(v.string()),
+    memberId: v.optional(v.id("companyMembers")),
     name: v.string(),
     role: deviceRole,
     agreementVersion: v.string(),
@@ -39,6 +54,7 @@ export default defineSchema({
     revokedAt: v.optional(v.number()),
   })
     .index("by_tokenHash", ["tokenHash"])
+    .index("by_company_installation", ["companyId", "installationHash"])
     .index("by_companyId_and_revokedAt", ["companyId", "revokedAt"]),
   voiceClones: defineTable({
     deviceId: v.id("devices"),
@@ -58,7 +74,9 @@ export default defineSchema({
     companyId: v.id("companies"),
     cycleStartsAt: v.number(),
     usedBytes: v.number(),
-  }).index("by_companyId_and_cycleStartsAt", ["companyId", "cycleStartsAt"]),
+  })
+    .index("by_companyId_and_cycleStartsAt", ["companyId", "cycleStartsAt"])
+    .index("by_usedBytes", ["usedBytes"]),
   voiceRequests: defineTable({
     companyId: v.id("companies"),
     requestId: v.string(),

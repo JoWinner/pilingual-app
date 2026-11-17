@@ -7,6 +7,7 @@ import schema from "../convex/schema";
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/http.ts": () => import("../convex/http"),
+  "../convex/desktop.ts": () => import("../convex/desktop"),
   "../convex/accounts.ts": () => import("../convex/accounts"),
   "../convex/speech.ts": () => import("../convex/speech"),
   "../convex/clones.ts": () => import("../convex/clones"),

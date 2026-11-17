@@ -3,9 +3,12 @@ import { internalMutation, internalQuery, type MutationCtx } from "./_generated/
 import type { Doc } from "./_generated/dataModel";
 import { accountSnapshot, accountValidator, createDevice } from "./accounts";
 import { billingOffering, checkoutFailure } from "./billingSchema";
-import { commissionInCents } from "./billingPolicy";
+import { invoiceReversals, syncCommission } from "./settlementLedger";
+import { disputeState } from "./settlementPolicy";
 
 const orderFields = {
+  clerkSubject: v.optional(v.string()),
+  desktopRequestId: v.optional(v.id("desktopRequests")),
   claimHash: v.string(),
   companyName: v.string(),
   email: v.string(),
@@ -23,6 +26,7 @@ const invoiceFields = {
   periodEnd: v.number(),
   amountPaid: v.number(),
   eligibleAmount: v.number(),
+  paidAt: v.optional(v.number()),
 };
 
 const orderRef = v.object({
@@ -66,7 +70,12 @@ export const setPartner = internalMutation({
     const partner = await ctx.db.query("affiliatePartners")
       .withIndex("by_code", (q) => q.eq("code", code)).unique();
     if (partner) await ctx.db.patch(partner._id, { enabled });
-    else await ctx.db.insert("affiliatePartners", { code, enabled });
+    else {
+      const pending = await ctx.db.query("affiliateLinks").withIndex("by_code_and_purpose", (q) =>
+        q.eq("code", code).eq("purpose", "signup")).unique();
+      if (pending && pending.expiresAt > Date.now()) throw new ConvexError("affiliate_code_reserved");
+      await ctx.db.insert("affiliatePartners", { code, enabled });
+    }
     return null;
   },
 });
@@ -75,12 +84,19 @@ export const reserveCheckout = internalMutation({
   args: orderFields,
   returns: orderRef,
   handler: async (ctx, args): Promise<Infer<typeof orderRef>> => {
+    const request = args.desktopRequestId ? await ctx.db.get(args.desktopRequestId) : null;
+    if ((args.desktopRequestId || args.clerkSubject) &&
+        (!request || !args.clerkSubject || request.expiresAt <= Date.now() || request.companyId ||
+          (request.subject && request.subject !== args.clerkSubject))) {
+      throw new ConvexError("desktop_request_unavailable");
+    }
     const order = await ctx.db.query("billingCheckouts")
       .withIndex("by_claimHash", (q) => q.eq("claimHash", args.claimHash)).unique();
     if (order) {
       if (order.companyName !== args.companyName || order.email !== args.email
         || order.deviceName !== args.deviceName || order.agreementVersion !== args.agreementVersion
-        || order.partnerCode !== args.partnerCode) {
+        || order.partnerCode !== args.partnerCode || order.clerkSubject !== args.clerkSubject
+        || order.desktopRequestId !== args.desktopRequestId) {
         throw new ConvexError("checkout_conflict");
       }
       return orderReference(order);
@@ -96,6 +112,7 @@ export const reserveCheckout = internalMutation({
       ...args,
       agreementAcceptedAt: createdAt,
     });
+    if (request) await ctx.db.patch(request._id, { subject: args.clerkSubject, checkoutId: id });
     return { id, createdAt, deviceLimit: args.deviceLimit, partnerCode: args.partnerCode };
   },
 });
@@ -131,37 +148,28 @@ export const rememberSession = internalMutation({
   },
 });
 
-type Invoice = { [Field in keyof typeof invoiceFields]: (typeof invoiceFields)[Field]["type"] };
-
-async function reversals(ctx: MutationCtx, stripeInvoiceId: string) {
-  const [refunds, disputes] = await Promise.all([
-    ctx.db.query("billingRefunds")
-      .withIndex("by_stripeInvoiceId_and_stripeChargeId", (q) => q.eq("stripeInvoiceId", stripeInvoiceId))
-      .take(100),
-    ctx.db.query("billingDisputes")
-      .withIndex("by_stripeInvoiceId_and_stripeDisputeId", (q) => q.eq("stripeInvoiceId", stripeInvoiceId))
-      .take(100),
-  ]);
+function ledgerAmounts(
+  { refundedAmount, disputedAmount, commission }: Awaited<ReturnType<typeof invoiceReversals>>,
+  partnerCode?: string,
+) {
   return {
-    refundedAmount: refunds.reduce((total, refund) => total + refund.refundedAmount, 0),
-    disputedAmount: disputes.reduce((total, dispute) => {
-      const hold = !["won", "warning_closed", "prevented"].includes(dispute.status);
-      return total + (hold ? dispute.amount : 0);
-    }, 0),
+    refundedAmount,
+    disputedAmount,
+    commissionAmount: partnerCode ? commission.earned - commission.held : 0,
   };
 }
 
-function ledgerAmounts(
-  invoice: Pick<Invoice, "eligibleAmount" | "amountPaid">,
-  totals: { refundedAmount: number; disputedAmount: number },
-  partnerCode?: string,
+async function insertLedgerInvoice(
+  ctx: MutationCtx,
+  invoice: Omit<Doc<"billingInvoices">, "_id" | "_creationTime" | "refundedAmount" | "disputedAmount" | "commissionAmount">,
+  totals: Awaited<ReturnType<typeof invoiceReversals>>,
 ) {
-  const reversedAmount = Math.min(invoice.amountPaid, totals.refundedAmount + totals.disputedAmount);
-  const eligibleReversed = Math.round(invoice.eligibleAmount * reversedAmount / invoice.amountPaid);
-  return {
-    ...totals,
-    commissionAmount: partnerCode ? commissionInCents(invoice.eligibleAmount, eligibleReversed) : 0,
-  };
+  const id = await ctx.db.insert("billingInvoices", { ...invoice, ...ledgerAmounts(totals, invoice.partnerCode) });
+  if (invoice.partnerCode) {
+    const row = await ctx.db.get(id);
+    if (!row) throw new Error("Invoice entry was not recorded");
+    await syncCommission(ctx, row, totals.commission);
+  }
 }
 
 export const finishCheckout = internalMutation({
@@ -181,7 +189,7 @@ export const finishCheckout = internalMutation({
     }
     if (order.companyId) return null;
     const invoice = args.invoice;
-    const totals = await reversals(ctx, invoice.stripeInvoiceId);
+    const totals = await invoiceReversals(ctx, invoice);
     if (totals.refundedAmount >= invoice.amountPaid) {
       await ctx.db.patch(order._id, { stripeSessionId: args.stripeSessionId, failure: "payment_failed" });
       return null;
@@ -193,11 +201,17 @@ export const finishCheckout = internalMutation({
       agreementVersion: order.agreementVersion,
       agreementAcceptedAt: order.agreementAcceptedAt,
       stripeCustomerId: invoice.stripeCustomerId,
+      clerkManaged: order.clerkSubject ? true : undefined,
       deviceLimit: order.deviceLimit,
       licenseExpiresAt: invoice.periodEnd,
       voiceStartsAt: args.voiceStartsAt,
       voiceExpiresAt: args.voiceExpiresAt,
     });
+    if (order.clerkSubject) {
+      await ctx.db.insert("companyMembers", {
+        companyId, subject: order.clerkSubject, role: "admin", joinedAt: Date.now(),
+      });
+    }
     await ctx.db.patch(order._id, {
       stripeSessionId: args.stripeSessionId,
       stripeCustomerId: invoice.stripeCustomerId,
@@ -209,13 +223,12 @@ export const finishCheckout = internalMutation({
       companyId,
       failure: undefined,
     });
-    await ctx.db.insert("billingInvoices", {
+    await insertLedgerInvoice(ctx, {
       ...invoice,
       companyId,
       offering: "annual",
       partnerCode: order.partnerCode,
-      ...ledgerAmounts(invoice, totals, order.partnerCode),
-    });
+    }, totals);
     return null;
   },
 });
@@ -231,7 +244,7 @@ export const claimCheckout = internalMutation({
   handler: async (ctx, { checkoutId, claimHash, tokenHash }) => {
     const id = ctx.db.normalizeId("billingCheckouts", checkoutId);
     const order = id ? await ctx.db.get(id) : null;
-    if (!order || order.claimHash !== claimHash) return "missing";
+    if (!order || order.clerkSubject || order.claimHash !== claimHash) return "missing";
     if (order.failure) return "unavailable";
     if (!order.companyId) return null;
     const company = await ctx.db.get(order.companyId);
@@ -271,14 +284,13 @@ export const recordPaidInvoice = internalMutation({
     if (subscriptionId !== invoice.stripeSubscriptionId) return null;
     const company = await ctx.db.get(order.companyId);
     if (!company) return null;
-    const totals = await reversals(ctx, invoice.stripeInvoiceId);
-    await ctx.db.insert("billingInvoices", {
+    const totals = await invoiceReversals(ctx, invoice);
+    await insertLedgerInvoice(ctx, {
       ...invoice,
       companyId: company._id,
       offering,
       partnerCode: order.partnerCode,
-      ...ledgerAmounts(invoice, totals, order.partnerCode),
-    });
+    }, totals);
     if (totals.refundedAmount >= invoice.amountPaid) return null;
     if (offering === "annual" && invoice.periodEnd > company.licenseExpiresAt) {
       await ctx.db.patch(company._id, { licenseExpiresAt: invoice.periodEnd });
@@ -296,8 +308,9 @@ async function reconcileLedger(ctx: MutationCtx, stripeInvoiceId: string) {
   const invoice = await ctx.db.query("billingInvoices")
     .withIndex("by_stripeInvoiceId", (q) => q.eq("stripeInvoiceId", stripeInvoiceId)).unique();
   if (!invoice) return;
-  const totals = await reversals(ctx, stripeInvoiceId);
-  await ctx.db.patch(invoice._id, ledgerAmounts(invoice, totals, invoice.partnerCode));
+  const totals = await invoiceReversals(ctx, invoice);
+  await ctx.db.patch(invoice._id, ledgerAmounts(totals, invoice.partnerCode));
+  await syncCommission(ctx, invoice, totals.commission);
   if (totals.refundedAmount < invoice.amountPaid) return;
 
   const order = await ctx.db.query("billingCheckouts")
@@ -315,16 +328,22 @@ async function reconcileLedger(ctx: MutationCtx, stripeInvoiceId: string) {
 }
 
 export const recordRefund = internalMutation({
-  args: { stripeInvoiceId: v.string(), stripeChargeId: v.string(), refundedAmount: v.number() },
+  args: {
+    stripeInvoiceId: v.string(), stripeChargeId: v.string(),
+    refundedAmount: v.number(), chargeAmount: v.optional(v.number()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     const previous = await ctx.db.query("billingRefunds")
       .withIndex("by_stripeInvoiceId_and_stripeChargeId", (q) => q
         .eq("stripeInvoiceId", args.stripeInvoiceId)
         .eq("stripeChargeId", args.stripeChargeId)).unique();
-    if (previous && previous.refundedAmount >= args.refundedAmount) return null;
-    if (previous) await ctx.db.patch(previous._id, { refundedAmount: args.refundedAmount });
-    else await ctx.db.insert("billingRefunds", args);
+    if (previous) {
+      const chargeAmount = args.chargeAmount ?? previous.chargeAmount;
+      const refundedAmount = Math.max(previous.refundedAmount, args.refundedAmount);
+      if (previous.chargeAmount === chargeAmount && previous.refundedAmount === refundedAmount) return null;
+      await ctx.db.patch(previous._id, { refundedAmount, chargeAmount });
+    } else await ctx.db.insert("billingRefunds", args);
     await reconcileLedger(ctx, args.stripeInvoiceId);
     return null;
   },
@@ -334,6 +353,8 @@ export const recordDispute = internalMutation({
   args: {
     stripeInvoiceId: v.string(),
     stripeDisputeId: v.string(),
+    stripeChargeId: v.optional(v.string()),
+    chargeAmount: v.optional(v.number()),
     amount: v.number(),
     status: v.string(),
     lastEventAt: v.number(),
@@ -345,6 +366,8 @@ export const recordDispute = internalMutation({
         .eq("stripeInvoiceId", args.stripeInvoiceId)
         .eq("stripeDisputeId", args.stripeDisputeId)).unique();
     if (previous && previous.lastEventAt > args.lastEventAt) return null;
+    if (previous?.lastEventAt === args.lastEventAt &&
+      disputeState(previous.status) !== "held" && disputeState(args.status) === "held") return null;
     if (previous) await ctx.db.patch(previous._id, args);
     else await ctx.db.insert("billingDisputes", args);
     await reconcileLedger(ctx, args.stripeInvoiceId);

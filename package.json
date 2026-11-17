@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test backend-tests/account-voice.test.ts test_billing.mjs"
+    "test": "node --import tsx --test backend-tests/*.test.ts test_billing.mjs"
   },
   "dependencies": {
     "convex": "1.50.0",

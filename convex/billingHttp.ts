@@ -2,7 +2,8 @@ import Stripe from "stripe";
 import type { HttpRouter } from "convex/server";
 import { ConvexError } from "convex/values";
 import { internal } from "./_generated/api";
-import { httpAction } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { httpAction, type ActionCtx } from "./_generated/server";
 import { AGREEMENT_VERSION, bearerHash, hashCredential } from "./credentials";
 import { json, problem } from "./responses";
 import { ANNUAL_AMOUNT, CHECKOUT_INTEGRATION, PARTNER_INITIAL_AMOUNT, VOICE_MONTHLY_AMOUNT } from "./billingPolicy";
@@ -81,7 +82,57 @@ const quote = httpAction(async (ctx, request) => {
   });
 });
 
+export async function createBillingCheckout(ctx: ActionCtx, args: {
+  companyName: string;
+  email: string;
+  deviceName: string;
+  agreementVersion: string;
+  partnerCode?: string;
+  claimHash: string;
+  clerkSubject?: string;
+  desktopRequestId?: Id<"desktopRequests">;
+}): Promise<{ url: string; checkoutId: Id<"billingCheckouts"> }> {
+  const stripe = stripeClient();
+  const order = await ctx.runMutation(internal.billingState.reserveCheckout, { ...args, deviceLimit: defaultDeviceLimit() });
+  if (order.failure || order.companyId) throw new ConvexError("checkout_unavailable");
+  let session: Stripe.Checkout.Session;
+  if (order.stripeSessionId) {
+    session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
+  } else {
+    const expiresAt = Math.floor(order.createdAt / 1000) + SESSION_LIFETIME_SEC;
+    if (expiresAt - Math.floor(Date.now() / 1000) < 31 * 60) throw new ConvexError("checkout_unavailable");
+    const annualPriceId = billingEnv("STRIPE_ANNUAL_PRICE_ID");
+    const coupon = await validateCheckoutPrices(stripe, annualPriceId, order.partnerCode);
+    const done = returnUrl();
+    session = await stripe.checkout.sessions.create({
+      mode: "subscription",
+      integration_identifier: CHECKOUT_INTEGRATION,
+      customer_email: args.email,
+      client_reference_id: order.id,
+      adaptive_pricing: { enabled: false },
+      managed_payments: { enabled: false },
+      line_items: [{ price: annualPriceId, quantity: 1 }],
+      discounts: coupon ? [{ coupon }] : undefined,
+      expires_at: expiresAt,
+      success_url: done,
+      cancel_url: `${done}?state=canceled`,
+      custom_text: {
+        submit: {
+          message: `Your license includes ${order.deviceLimit} registered Windows PCs and renews at $450 USD per year. Your first month of managed voice is included. Managed voice is billed separately at $39 USD per month starting one month after payment. By subscribing, you authorize these recurring payments.`,
+        },
+      },
+    }, { idempotencyKey: `pilingual-checkout-${order.id}` });
+    await ctx.runMutation(internal.billingState.rememberSession, {
+      checkoutId: order.id,
+      stripeSessionId: session.id,
+    });
+  }
+  if (!session.url || session.status !== "open") throw new ConvexError("checkout_unavailable");
+  return { url: session.url, checkoutId: order.id };
+}
+
 const checkout = httpAction(async (ctx, request) => {
+  if (process.env.PILINGUAL_LEGACY_CHECKOUT !== "enabled") return billingProblem("checkout_unavailable");
   const body = await readBody(request);
   if (!body) return problem("invalid_request");
   const companyName = field(body, "companyName", 160);
@@ -97,53 +148,12 @@ const checkout = httpAction(async (ctx, request) => {
     return problem("invalid_request");
   }
   try {
-    const stripe = stripeClient();
-    const order = await ctx.runMutation(internal.billingState.reserveCheckout, {
-      companyName,
-      email,
-      deviceName,
-      agreementVersion,
-      deviceLimit: defaultDeviceLimit(),
+    return json(await createBillingCheckout(ctx, {
+      companyName, email, deviceName, agreementVersion, partnerCode: partnerCode || undefined,
       claimHash: await hashCredential(claimSecret),
-      partnerCode: partnerCode || undefined,
-    });
-    if (order.failure || order.companyId) return billingProblem("checkout_unavailable");
-    let session: Stripe.Checkout.Session;
-    if (order.stripeSessionId) {
-      session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
-    } else {
-      const expiresAt = Math.floor(order.createdAt / 1000) + SESSION_LIFETIME_SEC;
-      if (expiresAt - Math.floor(Date.now() / 1000) < 31 * 60) return billingProblem("checkout_unavailable");
-      const annualPriceId = billingEnv("STRIPE_ANNUAL_PRICE_ID");
-      const coupon = await validateCheckoutPrices(stripe, annualPriceId, order.partnerCode);
-      const done = returnUrl();
-      session = await stripe.checkout.sessions.create({
-        mode: "subscription",
-        integration_identifier: CHECKOUT_INTEGRATION,
-        customer_email: email,
-        client_reference_id: order.id,
-        adaptive_pricing: { enabled: false },
-        managed_payments: { enabled: false },
-        line_items: [{ price: annualPriceId, quantity: 1 }],
-        discounts: coupon ? [{ coupon }] : undefined,
-        expires_at: expiresAt,
-        success_url: done,
-        cancel_url: `${done}?state=canceled`,
-        custom_text: {
-          submit: {
-            message: `Your license includes ${order.deviceLimit} registered Windows PCs and renews at $450 USD per year. Your first month of managed voice is included. Managed voice is billed separately at $39 USD per month starting one month after payment. By subscribing, you authorize these recurring payments.`,
-          },
-        },
-      }, { idempotencyKey: `pilingual-checkout-${order.id}` });
-      await ctx.runMutation(internal.billingState.rememberSession, {
-        checkoutId: order.id,
-        stripeSessionId: session.id,
-      });
-    }
-    if (!session.url || session.status !== "open") return billingProblem("checkout_unavailable");
-    return json({ url: session.url, checkoutId: order.id });
+    }));
   } catch (error) {
-    if (error instanceof ConvexError && (error.data === "invalid_partner_code" || error.data === "checkout_conflict")) {
+    if (error instanceof ConvexError && (error.data === "invalid_partner_code" || error.data === "checkout_conflict" || error.data === "checkout_unavailable")) {
       return billingProblem(error.data);
     }
     logStripeError("Checkout could not be opened", error);

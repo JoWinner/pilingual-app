@@ -554,7 +554,7 @@ class CustomerBoard(Board):
         if task == "session":
             account = self.service.account()
             if not account:
-                raise ServiceError("Activate this PC first.", 401, "device_revoked")
+                raise ServiceError("Sign in to this PC first.", 401, "device_revoked")
             if account.get("licenseStatus") == "expired":
                 raise ServiceError("Your Pilingual license has expired.", 403, "license_expired")
             if settings["mode"] == "dub" and settings["customerVoice"] != "offline":
@@ -568,7 +568,7 @@ class CustomerBoard(Board):
     def replace_activation(self, operation):
         with self.account_lock:
             if self.busy():
-                raise Conflict("Stop translation before switching this PC’s activation.")
+                raise Conflict("Stop translation before switching the account on this PC.")
             return operation()
 
     def voice_options(self, settings):
@@ -695,6 +695,9 @@ class Handler(BaseHTTPRequestHandler):
             except ServiceError as error:
                 self.json(error.status, {"error": str(error), "code": error.code})
             return
+        if customer and url.path == "/api/desktop/pending":
+            self.json(HTTPStatus.OK, board.service.pending_sign_in())
+            return
         try:
             query = parse_qs(url.query)
             selected = int(query["session"][0]) if "session" in query else None
@@ -784,9 +787,13 @@ class Handler(BaseHTTPRequestHandler):
     def customer_action(self, path, body):
         board = self.server.board
         service = board.service
-        if path in ("/api/activate", "/api/checkout") and body.get("agreementVersion") != AGREEMENT_VERSION:
+        if path in ("/api/activate", "/api/checkout", "/api/desktop/start") and body.get("agreementVersion") != AGREEMENT_VERSION:
             raise ValueError("Read and accept the current user agreement to continue.")
-        if path == "/api/activate":
+        if path == "/api/desktop/start":
+            value = board.replace_activation(lambda: service.start_sign_in(body))
+        elif path == "/api/desktop/claim":
+            value = board.replace_activation(service.claim_sign_in)
+        elif path == "/api/activate":
             value = board.replace_activation(lambda: service.activate(body))
         elif path == "/api/checkout":
             value = service.checkout(body)

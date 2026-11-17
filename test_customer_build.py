@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from control_board import Conflict, CustomerBoard, CustomerStore, Handler, customer_settings, customer_report
-from customer_service import CustomerService
+from customer_service import AGREEMENT_VERSION, CustomerService, ServiceError
 
 
 class CustomerBuildTests(unittest.TestCase):
@@ -64,6 +64,48 @@ class CustomerBuildTests(unittest.TestCase):
         self.assertEqual(service.claim()["companyName"], "Acme")
         self.assertEqual(vault.save.call_args.args[0], {"token": "machine-secret"})
 
+    def test_desktop_sign_in_keeps_claim_secret_out_of_ui_and_resumes_after_restart(self):
+        vault = Mock()
+        vault.load.return_value = {}
+        service = CustomerService("https://example.convex.site", vault)
+        url = "https://pilingual.jofolio.site/desktop/?request=order"
+        service.request = Mock(return_value={"url": url, "requestId": "order"})
+        self.assertEqual(service.start_sign_in({"agreementVersion": AGREEMENT_VERSION}), {"url": url})
+        path, request = service.request.call_args.args
+        self.assertEqual(path, "/v1/desktop/start")
+        self.assertTrue(request["installationId"])
+        self.assertTrue(request["claimSecret"])
+        self.assertNotEqual(request["installationId"], request["claimSecret"])
+
+        vault.load.return_value = vault.save.call_args.args[0]
+        resumed = CustomerService("https://example.convex.site", vault)
+        self.assertEqual(resumed.pending_sign_in(), {"url": url})
+        resumed.request = Mock(side_effect=[None, {"token": "machine-secret", "account": {"companyName": "Acme"}}])
+        self.assertIsNone(resumed.claim_sign_in())
+        self.assertEqual(resumed.claim_sign_in(), {"companyName": "Acme"})
+        resumed.request.assert_called_with("/v1/desktop/claim", {
+            "requestId": "order", "claimSecret": request["claimSecret"],
+        }, authenticated=False)
+        self.assertEqual(vault.save.call_args.args[0], {"token": "machine-secret",
+                                                        "installationId": request["installationId"]})
+
+    def test_expired_desktop_request_clears_pending_but_reuses_installation(self):
+        vault = Mock()
+        vault.load.return_value = {"installationId": "stable-id", "desktopSignIn": {
+            "requestId": "expired", "claimSecret": "old", "url": "https://example.com/desktop/",
+        }}
+        service = CustomerService("https://example.convex.site", vault)
+        url = "https://example.com/desktop/?request=new"
+        service.request = Mock(side_effect=[
+            ServiceError("Expired", 410, "desktop_request_expired"), {"url": url, "requestId": "new"},
+        ])
+        with self.assertRaises(ServiceError):
+            service.claim_sign_in()
+        self.assertIsNone(service.pending_sign_in())
+        self.assertEqual(service.start_sign_in({"agreementVersion": AGREEMENT_VERSION}), {"url": url})
+        self.assertEqual(service.request.call_args.args[1]["installationId"], "stable-id")
+        self.assertNotEqual(service.request.call_args.args[1]["claimSecret"], "old")
+
     def test_customer_server_serves_separate_ui_and_requires_agreement(self):
         service = Mock()
         service.account.return_value = {"companyName": "Acme"}
@@ -95,6 +137,22 @@ class CustomerBuildTests(unittest.TestCase):
         self.assertEqual(agreement.exception.code, 400)
         agreement.exception.close()
         service.activate.assert_not_called()
+        for accepted in (False, True):
+            service.start_sign_in.return_value = {"url": "https://pilingual.jofolio.site/desktop/"}
+            data = {"agreementVersion": AGREEMENT_VERSION} if accepted else {}
+            sign_in = Request(base + "/api/desktop/start", data=json.dumps(data).encode(), headers={
+                "Origin": base, "Content-Type": "application/json",
+            })
+            if accepted:
+                with urlopen(sign_in, timeout=3) as response:
+                    self.assertEqual(json.load(response), service.start_sign_in.return_value)
+                service.start_sign_in.assert_called_once_with(data)
+            else:
+                with self.assertRaises(HTTPError) as missing:
+                    urlopen(sign_in, timeout=3)
+                self.assertEqual(missing.exception.code, 400)
+                missing.exception.close()
+                service.start_sign_in.assert_not_called()
 
     def test_managed_stream_preserves_sample_boundaries_without_selecting_model(self):
         vault = Mock()
