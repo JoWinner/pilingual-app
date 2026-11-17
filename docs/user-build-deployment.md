@@ -46,6 +46,12 @@ The audio drivers have their own setup wizards and business-use licenses. The ap
 
 The portable ZIP builder in `scripts/build_customer.py` remains available for development use.
 
+## Complimentary owner testing
+
+Deployment operators can run the internal `ownerTestAccess:grant` action when the owner requests a free test pass. It verifies the configured owner's primary Clerk email, creates one dedicated Pilingual Owner Test company, and grants 30 days of license and managed voice access with three PC slots and the standard allowance. It records an audit entry and creates no Stripe subscription, invoice or affiliate commission. Retries return the same grant without extending it. The grant is restricted to `ADMIN_OWNER_SUBJECT`; it has no public endpoint.
+
+An existing unpaid Stripe Checkout can be expired through Stripe. After the webhook records that expiry, `ownerTestAccess:expirePendingSignIn` can expire the owner's associated pending sign-in request so the installed app starts a fresh sign-in. It rejects another person's request, an unexpired checkout, or an already provisioned company or PC. The owner then selects the complimentary company through normal browser sign-in and approves their PC.
+
 ### Installer verification on 17 November 2026
 
 - Built a Pilingual Preview 1.0.0 MSI with a separate product identity and the development backend.

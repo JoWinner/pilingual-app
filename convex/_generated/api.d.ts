@@ -31,6 +31,7 @@ import type * as fish from "../fish.js";
 import type * as http from "../http.js";
 import type * as ownerAuth from "../ownerAuth.js";
 import type * as ownerMfa from "../ownerMfa.js";
+import type * as ownerTestAccess from "../ownerTestAccess.js";
 import type * as requestBody from "../requestBody.js";
 import type * as responses from "../responses.js";
 import type * as settlement from "../settlement.js";
@@ -70,6 +71,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   ownerAuth: typeof ownerAuth;
   ownerMfa: typeof ownerMfa;
+  ownerTestAccess: typeof ownerTestAccess;
   requestBody: typeof requestBody;
   responses: typeof responses;
   settlement: typeof settlement;
