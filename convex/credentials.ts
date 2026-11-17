@@ -1,4 +1,4 @@
-export const AGREEMENT_VERSION = "pilingual-user-2026-11-16";
+export const AGREEMENT_VERSION = "pilingual-user-2026-11-17";
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");

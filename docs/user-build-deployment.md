@@ -26,12 +26,31 @@ The Windows app connects to a Convex HTTP deployment. The app recognizes and tra
 
 Verify the requesting administrator against the company billing records before taking action. In the Convex operator console, run `accounts:recoverAdmin` with the company and lost device IDs. It revokes the lost activation and previous activation codes. Give the returned one-time code to the verified administrator through a private channel, then have them activate the replacement PC within 24 hours. Existing operator PCs stay activated. The new administrator can generate a replacement code for future operator activations.
 
-## Create the Windows package
+## Create the Windows installer
 
 Publish the reviewed privacy notice and user agreement with the customer build and checkout. Confirm processor identities, support contact, data retention and deletion procedures from the deployed service. Check licensing for the exact dependencies, speech assets and Windows audio drivers distributed with or acquired for the build.
 
+The owner confirmed Jofolio, Canada as the seller and `hello@jofolio.site` as the public support email. Policies use Pilingual as the product name. There is no voluntary change-of-mind refund window. Verified billing errors and material service failures are reviewed for an appropriate remedy, with mandatory legal rights preserved. Use the same published agreement versions for the website, the Convex deployment and the Windows build. Coordinate the rollout before offering that build. Existing accepted versions on company, device and affiliate records remain historical records.
+
+Install the development build tools from `requirements-build.txt`. Obtain the WiX 3.14.1 portable compiler from its official release. Build in an isolated output directory outside the repository. `--sandbox` creates a separate Pilingual Preview product so verification does not overwrite a customer's installation.
+
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 scripts\build_customer.py --service-url https://YOUR-DEPLOYMENT.convex.site --output .\dist\Pilingual-Windows.zip
+.\.venv\Scripts\python.exe -X utf8 scripts\build_installer.py --sandbox --service-url https://YOUR-DEV-DEPLOYMENT.convex.site --work-dir E:\PilingualBuild\preview --wix-dir E:\BuildTools\Wix --output E:\PilingualBuild\Pilingual-Setup-Preview.msi
 ```
 
-The portable ZIP installs Python dependencies on the destination PC and requires the Windows audio prerequisites listed in [Customer setup](../CUSTOMER-SETUP.md). The package contains the app source and launcher. Signing and a standalone Windows installer can be added to the release process if needed.
+The MSI bundles the Python runtime, application dependencies, interface and policy text. Customers use the setup wizard, Start menu or desktop shortcut. No Python installation or command prompt is required on their PC. The installer is per user, supports upgrades and uninstall, and preserves account credentials, local history and downloaded models on uninstall. Local records can be deleted in the app before uninstalling. Models download into the user's application data directory.
+
+Run the generated executable with `--self-test <report.json>` to verify native imports, audio enumeration and packaged assets. Install the MSI to a temporary per-user directory, launch the installed app without a browser, check its local UI and API, stop it, and uninstall. Inspect the artifact for secrets and confirm the HTTPS backend origin. Omit `--sandbox` and use the production origin for a public build. Signing the executable and MSI requires an appropriate code-signing identity. An unsigned installer shows an unverified publisher in Windows.
+
+The audio drivers have their own setup wizards and business-use licenses. The app's Help screen checks the required endpoints and links to the vendor. Do not redistribute driver installers without the vendor's permission. Include notices and satisfy the source and redistribution obligations for the exact speech libraries and downloaded models before a public release. Piper 1.8 is distributed under GPLv3, so its distribution terms require a separate review before distributing this bundled build.
+
+The portable ZIP builder in `scripts/build_customer.py` remains available for development use.
+
+### Installer verification on 17 November 2026
+
+- Built a Pilingual Preview 1.0.0 MSI with a separate product identity and the development backend.
+- Verified the frozen executable and the installed executable load the native speech and audio libraries, enumerate audio devices, and locate the packaged interface. Verified that Python is bundled and private configuration, activation credentials and local session databases are absent from the package.
+- Installed to a custom per-user folder with Windows Installer exit code 0. Uninstalled with exit code 0 and confirmed the executable was removed. The first custom-path removal test revealed a missing persisted install location. Added the location search and registry value, rebuilt, and repeated the test successfully.
+- Windows Installer validation completed with expected ICE91 warnings for a product intentionally restricted to per-user installation. The artifact is unsigned.
+- The full application launch check was rejected by automatic approval review with a generic policy rejection. Interactive startup and a call from the installed build remain unverified. The engine check and install/uninstall checks completed separately.
+- The 47 Python tests and 20 backend tests pass. Browser checks cover policy links at four widths, the Windows agreement dialog, and required acceptance of annual and monthly renewals before checkout. The published policy routes and support links respond successfully on the public domain.

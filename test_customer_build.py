@@ -5,7 +5,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -128,6 +128,25 @@ class CustomerBuildTests(unittest.TestCase):
         blocked.exception.close()
         with urlopen(base + "/api/account", timeout=3) as response:
             self.assertEqual(json.load(response), {"companyName": "Acme"})
+        with patch("airpods_bench.find_endpoint", return_value=(1, {})):
+            with urlopen(base + "/api/audio/setup", timeout=3) as response:
+                self.assertTrue(json.load(response)["ready"])
+        def missing_cable(direction, name):
+            if name.startswith("Hi-Fi"):
+                raise RuntimeError("missing")
+            return 1, {}
+        with patch("airpods_bench.find_endpoint", side_effect=missing_cable):
+            with urlopen(base + "/api/audio/setup", timeout=3) as response:
+                status = json.load(response)
+            self.assertFalse(status["ready"])
+            self.assertEqual([item["ready"] for item in status["devices"]], [True, True, False])
+        with patch("control_board.webbrowser.open") as open_settings:
+            request = Request(base + "/api/audio/settings", data=b"{}", headers={
+                "Origin": base, "Content-Type": "application/json",
+            })
+            with urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+            open_settings.assert_called_once_with("ms-settings:sound")
 
         request = Request(base + "/api/activate", data=b'{"code":"ABC"}', headers={
             "Origin": base, "Content-Type": "application/json",

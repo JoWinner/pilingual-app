@@ -12,7 +12,7 @@ const modules = {
 };
 const issuer = "https://clerk.example";
 const origin = "https://portal.example";
-const billingAgreement = "pilingual-user-2026-11-16";
+const billingAgreement = "pilingual-user-2026-11-17";
 
 test("Clerk registration uses one seat per installation and enforces invitation, license and revocation", async () => {
   process.env.CLERK_JWT_ISSUER_DOMAIN = issuer;

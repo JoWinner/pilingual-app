@@ -53,7 +53,7 @@ Company administrators create one-time teammate invitation links from the Window
 
 ## Affiliate sign-in
 
-Clerk handles account verification and recovery. New affiliates sign in, accept agreement version `pilingual-affiliate-clerk-2026-11-16`, and register a public code. Existing verified affiliates can link their code with a matching verified Clerk email. The owner can invite a legacy affiliate through Resend. Invitation links expire after 24 hours, and the recipient’s verified Clerk email must match. Disable click tracking for the invitation messages so the URL fragment reaches the portal intact.
+Clerk handles account verification and recovery. New affiliates sign in, accept agreement version `pilingual-affiliate-2026-11-17`, and register a public code. Existing verified affiliates can link their code with a matching verified Clerk email. The owner can invite a legacy affiliate through Resend. Invitation links expire after 24 hours, and the recipient’s verified Clerk email must match. Disable click tracking for the invitation messages so the URL fragment reaches the portal intact.
 
 ## Reconcile and record a payout
 

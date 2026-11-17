@@ -41,10 +41,10 @@
             <div id="sign-in-fields" class="customer-form">
               <label class="checkbox customer-check">
                 <input name="accept" type="checkbox" required>
-                <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+                <span>I agree to the <a href="#agreement" data-policy="agreement">User Agreement</a> and <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>.</span>
               </label>
               <div class="customer-actions">
-                <button class="primary" type="submit">Sign in with Clerk</button>
+                <button class="primary" type="submit">Sign in</button>
               </div>
             </div>
             <div class="customer-actions">
@@ -62,7 +62,7 @@
               <input id="license-code" name="code" type="text" required maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false">
               <label class="checkbox customer-check">
                 <input name="accept" type="checkbox" required>
-                <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+                <span>I agree to the <a href="#agreement" data-policy="agreement">User Agreement</a> and <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>.</span>
               </label>
               <button class="secondary" type="submit">Use recovery code</button>
             </form>
@@ -70,7 +70,9 @@
           </details>
           <div class="customer-links">
             <a href="#pricing">View pricing</a>
-            <a href="#help">Get help</a>
+            <a href="#help">Set up audio</a>
+            <a href="https://pilingual.jofolio.site/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+            <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>
           </div>
         </section>
 
@@ -166,7 +168,9 @@
               <p class="small">Voice time is shared across the company’s PCs and both sides of calls. It’s an estimate based on generated English speech.</p>
               <div class="customer-links">
                 <a href="#privacy" data-policy="privacy">Privacy notice</a>
-                <a href="#agreement" data-policy="agreement">User agreement</a>
+                <a href="#agreement" data-policy="agreement">User Agreement</a>
+                <a href="https://pilingual.jofolio.site/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+                <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>
               </div>
             </section>
             <section class="customer-panel" aria-labelledby="devices-title">
@@ -202,6 +206,24 @@
         <section id="help-view" class="customer-panel support-panel" hidden>
           <h1 tabindex="-1">Help</h1>
           <div>
+            <h2>Check this PC</h2>
+            <p>Connect your AirPods, then check which audio components are ready. Check again after installing a component or restarting Windows.</p>
+            <ul id="audio-setup-devices" class="customer-list" aria-label="Audio component status"></ul>
+            <div class="customer-actions">
+              <button id="audio-setup-check" type="button" class="secondary">Check components</button>
+              <button id="audio-settings" type="button" class="secondary">Open Windows Sound</button>
+            </div>
+            <p id="audio-setup-message" class="form-status" role="status"></p>
+          </div>
+          <div>
+            <h2>Install audio components</h2>
+            <p>The two virtual audio cables connect Pilingual to WhatsApp. Install each missing component using its publisher’s setup wizard. Windows may ask for administrator approval and a restart. Follow the publisher’s license terms for business use.</p>
+            <div class="customer-links">
+              <a href="https://vb-audio.com/Cable/index.htm" target="_blank" rel="noopener noreferrer">Get VB-CABLE from VB-Audio</a>
+              <a href="https://vb-audio.com/Cable/index.htm#DownloadASIOBridge" target="_blank" rel="noopener noreferrer">Get Hi-Fi Cable from VB-Audio</a>
+            </div>
+          </div>
+          <div>
             <h2>Set up WhatsApp audio</h2>
             <p>Connect your AirPods, then choose these devices in the WhatsApp call menu.</p>
             <dl class="account-facts">
@@ -213,11 +235,14 @@
           <div>
             <h2>Get support</h2>
             <p>Contact your company administrator for help with your license, voice allowance or audio setup.</p>
+            <a href="mailto:hello@jofolio.site?subject=Pilingual%20support">Email Pilingual support</a>
             <a id="export" class="secondary export" download hidden>Export diagnostics</a>
           </div>
           <div class="customer-links">
             <a href="#privacy" data-policy="privacy">Privacy notice</a>
-            <a href="#agreement" data-policy="agreement">User agreement</a>
+            <a href="#agreement" data-policy="agreement">User Agreement</a>
+            <a href="https://pilingual.jofolio.site/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+            <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>
           </div>
         </section>
 
@@ -236,6 +261,7 @@
           </table>
           <div class="customer-links">
             <a href="#activate">Sign in to purchase</a>
+            <a href="https://pilingual.jofolio.site/legal/terms.html#billing" target="_blank" rel="noopener noreferrer">Billing, cancellation and refund terms</a>
             <a href="#privacy" data-policy="privacy">Privacy notice</a>
           </div>
         </section>
@@ -271,22 +297,26 @@
 
     <dialog id="privacy" class="customer-dialog policy" aria-labelledby="privacy-title">
       <h2 id="privacy-title">Privacy notice</h2>
-      <p class="small">Release draft. The company contact, processing terms and retention periods are pending confirmation.</p>
+      <p>Contact Pilingual at <a href="mailto:hello@jofolio.site?subject=Pilingual%20privacy">hello@jofolio.site</a> for privacy questions or requests. Your company is responsible for its callers’ notices and permissions.</p>
       <p>Pilingual recognizes and translates speech on this PC. When transcript saving is on, this PC stores spoken text, translations and typed replies. Account has controls to change saving and delete saved transcripts. The diagnostics download contains technical session information and excludes transcript text.</p>
       <p>With an online voice, translated text is sent through the Pilingual service to Fish Audio to generate speech. If you create a voice, your named sample recording is sent to Fish Audio to create it. You can request removal of a saved voice in Account.</p>
       <p>Clerk handles sign-in. The Pilingual account service keeps your company and billing contact details, your PC’s registration and agreement acceptance, saved voice references, and counters for voice usage. Stripe handles checkout and payment details.</p>
-      <p>WhatsApp carries the call and handles call data under its own terms. Direct privacy requests to your company administrator while the Pilingual privacy contact is being finalized.</p>
+      <p>WhatsApp carries the call and handles call data under its own terms. Deleting local transcripts removes the saved history on this PC. Manage any exported or backed-up copies separately. Contact your company administrator or Pilingual if you need help with account information or a saved voice.</p>
       <button type="button" class="secondary" data-close="privacy">Close</button>
     </dialog>
 
     <dialog id="agreement" class="customer-dialog policy" aria-labelledby="agreement-title">
-      <h2 id="agreement-title">User agreement</h2>
-      <p class="small">Release draft · 16 November 2026. Support contact and full cancellation and renewal terms are pending confirmation.</p>
+      <h2 id="agreement-title">User Agreement</h2>
       <p>Your organization can use Pilingual on approved Windows PCs within the device allowance on its order. The administrator manages registered PCs and invites authorized operators to sign in.</p>
       <p>The company license and first month of managed voice cost $450 USD today, or $405 USD with an eligible partner code. Managed voice costs $39 USD each month after the first month. The company license renews at $450 USD per year on a separate schedule. The administrator can review renewal and cancellation options in Manage billing.</p>
       <p>The managed voice allowance is shared across the company and resets each billing period. It covers about 432 minutes of generated English speech. Actual audio time varies by language.</p>
-      <p>Operators must be authorized to use Pilingual on calls and must have permission to create and use a cloned voice. Follow your company’s rules for informing call participants and obtaining any permission required to process or save their speech. Operators accept this agreement for using Pilingual. Your company is responsible for its terms and notices for its callers.</p>
-      <p>Contact your company administrator for operator support.</p>
+      <p>Use Pilingual only where you are authorized. Get the required permissions before processing calls, saving transcripts or cloning a voice. Verify important translations before relying on them. You are responsible for your use of the app and its output, subject to applicable law.</p>
+      <p>Read the full User Agreement before accepting. The links below open in your browser.</p>
+      <div class="customer-links">
+        <a href="https://pilingual.jofolio.site/legal/user-agreement.html" target="_blank" rel="noopener noreferrer">Read the full User Agreement</a>
+        <a href="https://pilingual.jofolio.site/legal/usage.html" target="_blank" rel="noopener noreferrer">Usage Policy</a>
+        <a href="https://pilingual.jofolio.site/legal/terms.html" target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+      </div>
       <button type="button" class="secondary" data-close="agreement">Close</button>
     </dialog>
 

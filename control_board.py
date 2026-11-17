@@ -689,6 +689,24 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/instance":
             self.json(HTTPStatus.OK, instance(customer))
             return
+        if customer and url.path == "/api/audio/setup":
+            import sounddevice
+            from airpods_bench import find_endpoint
+            checks = []
+            for label, endpoints in (
+                ("AirPods", (("input", "AirPods"), ("output", "AirPods"))),
+                ("VB-CABLE", (("output", "CABLE Input"), ("input", "CABLE Output"))),
+                ("Hi-Fi Cable", (("output", "Hi-Fi Cable Input"), ("input", "Hi-Fi Cable Output"))),
+            ):
+                try:
+                    for direction, name in endpoints:
+                        find_endpoint(direction, name)
+                    ready = True
+                except (RuntimeError, sounddevice.PortAudioError):
+                    ready = False
+                checks.append({"name": label, "ready": ready})
+            self.json(HTTPStatus.OK, {"devices": checks, "ready": all(item["ready"] for item in checks)})
+            return
         if customer and url.path == "/api/account":
             try:
                 self.json(HTTPStatus.OK, board.service.account())
@@ -803,6 +821,9 @@ class Handler(BaseHTTPRequestHandler):
             value = service.request("/v1/checkout/quote", body, authenticated=False)
         elif path == "/api/history/clear":
             board.clear_history()
+            value = {}
+        elif path == "/api/audio/settings":
+            webbrowser.open("ms-settings:sound")
             value = {}
         elif path == "/api/preview":
             self.reply(HTTPStatus.OK, board.preview(body), "audio/wav")

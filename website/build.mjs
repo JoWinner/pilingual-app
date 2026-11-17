@@ -25,7 +25,7 @@ if (!clerkPublishableKey?.startsWith(expectedKey)) {
 }
 
 const publicFiles = [
-  "admin", "affiliates", "assets", "desktop", "clerk.js", "film.js",
+  "admin", "affiliates", "assets", "desktop", "legal", "clerk.js", "film.js",
   "index.html", "portal.css", "portal.js", "site.css",
 ];
 const output = new URL("./dist/", import.meta.url);
