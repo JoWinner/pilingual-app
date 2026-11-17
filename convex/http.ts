@@ -2,40 +2,17 @@ import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { registerBillingRoutes } from "./billingHttp";
-import { bearerHash, hashCredential, newCredential } from "./credentials";
+import { registerAffiliateRoutes } from "./affiliateHttp";
+import { portalOrigin } from "./affiliatePolicy";
+import { AGREEMENT_VERSION, bearerHash, hashCredential, newCredential } from "./credentials";
 import { createProviderVoice, deleteProviderVoice, refreshProviderVoice, standardVoice, streamSpeech } from "./fish";
+import { readJson } from "./requestBody";
 import { json, problem } from "./responses";
 import { MAX_SPEECH_BYTES } from "./voicePolicy";
 
 const http = httpRouter();
 const MAX_RECORDING_BYTES = 10 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 4 * Math.ceil(MAX_RECORDING_BYTES / 3) + 4096;
-
-async function readJson(request: Request, limit = 65_536): Promise<Record<string, unknown> | null> {
-  if (!request.body || Number(request.headers.get("Content-Length")) > limit) return null;
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let count = 0;
-  let body = "";
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      count += chunk.value.byteLength;
-      if (count > limit) {
-        await reader.cancel();
-        return null;
-      }
-      body += decoder.decode(chunk.value, { stream: true });
-    }
-    const result = JSON.parse(body + decoder.decode());
-    return result && typeof result === "object" && !Array.isArray(result) ? result : null;
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
-}
 
 function textField(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -80,6 +57,41 @@ http.route({ path: "/v1/activate", method: "POST", handler: endpoint(async (ctx,
   return result.ok ? json({ token, ...result.value }) : problem(result.code);
 }) });
 
+const desktopNonce = /^[A-Za-z0-9_-]{43,128}$/;
+
+http.route({ path: "/v1/desktop/start", method: "POST", handler: endpoint(async (ctx, request) => {
+  const body = await readJson(request, 4096);
+  const installationId = identifier(body?.installationId, desktopNonce);
+  const claimSecret = identifier(body?.claimSecret, desktopNonce);
+  const deviceName = textField(body?.deviceName, 100);
+  if (!installationId || !claimSecret || !deviceName || /[\x00-\x1f\x7f]/.test(deviceName)) return problem("invalid_request");
+  if (body?.agreementVersion !== AGREEMENT_VERSION) return problem("agreement_required");
+  const origin = portalOrigin();
+  if (!origin || !process.env.CLERK_JWT_ISSUER_DOMAIN) return problem("service_unavailable");
+  const result = await ctx.runMutation(internal.desktop.start, {
+    claimHash: await hashCredential(claimSecret), installationHash: await hashCredential(installationId),
+    deviceName, agreementVersion: AGREEMENT_VERSION,
+  });
+  if (!result) return problem("desktop_request_rate_limited");
+  if (result.expiresAt <= Date.now()) return problem("desktop_request_expired");
+  const url = new URL("/desktop/", origin);
+  url.searchParams.set("request", result.requestId);
+  return json({ ...result, url: url.href });
+}) });
+
+http.route({ path: "/v1/desktop/claim", method: "POST", handler: endpoint(async (ctx, request) => {
+  const body = await readJson(request, 4096);
+  const requestId = identifier(body?.requestId);
+  const claimSecret = identifier(body?.claimSecret, desktopNonce);
+  if (!requestId || !claimSecret) return problem("invalid_request");
+  const token = await hashCredential("pilingual-clerk-device:" + JSON.stringify([requestId, claimSecret]));
+  const result = await ctx.runMutation(internal.desktop.claim, {
+    requestId, claimHash: await hashCredential(claimSecret), tokenHash: await hashCredential(token),
+  });
+  if (typeof result === "string") return problem(result);
+  return json(result ? { token, account: result } : null);
+}) });
+
 http.route({ path: "/v1/account", method: "GET", handler: endpoint(async (ctx, request) => {
   const tokenHash = await bearerHash(request);
   return tokenHash ? account(ctx, tokenHash) : problem("device_revoked");
@@ -88,6 +100,16 @@ http.route({ path: "/v1/account", method: "GET", handler: endpoint(async (ctx, r
 http.route({ path: "/v1/devices/code", method: "POST", handler: endpoint(async (ctx, request) => {
   const tokenHash = await bearerHash(request);
   if (!tokenHash) return problem("device_revoked");
+  const invitation = newCredential(24);
+  const status = await ctx.runMutation(internal.desktop.issueInvite, { tokenHash, inviteHash: await hashCredential(invitation) });
+  if (status === null) {
+    const origin = portalOrigin();
+    if (!origin) return problem("service_unavailable");
+    const url = new URL("/desktop/", origin);
+    url.hash = new URLSearchParams({ invite: invitation }).toString();
+    return json({ code: url.href });
+  }
+  if (status !== "legacy") return problem(status);
   const code = newCredential(16);
   const result = await ctx.runMutation(internal.accounts.rotateOperatorCode, { tokenHash, codeHash: await hashCredential(code) });
   return result.ok ? json({ code }) : problem(result.code);
@@ -128,7 +150,10 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
     console.warn("Fish Audio request failed", error instanceof Error ? error.name : "UnknownError");
     return null;
   });
-  if (!stream) return problem("voice_unavailable");
+  if (!stream) {
+    await ctx.runMutation(internal.speech.recordProviderFailure, { tokenHash }).catch(() => undefined);
+    return problem("voice_unavailable");
+  }
   return new Response(stream, {
     headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
   });
@@ -206,4 +231,5 @@ http.route({ path: "/v1/voices/delete", method: "POST", handler: endpoint(async 
 }) });
 
 registerBillingRoutes(http);
+registerAffiliateRoutes(http);
 export default http;

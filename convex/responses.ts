@@ -1,4 +1,4 @@
-export function json(data: object, status = 200): Response {
+export function json(data: object | null, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
 
@@ -12,6 +12,10 @@ const apiErrors = {
   voice_inactive: [403, "Online voice is unavailable for your account. Choose Offline voice to continue."],
   voice_not_found: [404, "This saved voice is unavailable."],
   device_not_found: [404, "This PC is no longer registered."],
+  desktop_request_expired: [410, "This sign-in request expired. Start again in Pilingual."],
+  desktop_request_not_found: [404, "This sign-in request could not be found."],
+  desktop_request_unavailable: [409, "This sign-in could not finish. Start a new request in Pilingual."],
+  desktop_request_rate_limited: [429, "Too many sign-in requests. Try again in a minute."],
   activation_limit: [409, "Your company has used all its PC activations. Ask your administrator to free a spot."],
   request_duplicate: [409, "That reply was already requested."],
   voice_pending: [409, "This voice is still being created. Try again shortly."],

@@ -34,22 +34,40 @@
         </section>
 
         <section id="activation-view" class="customer-panel single-panel" hidden>
-          <h1 tabindex="-1">Activate this PC</h1>
-          <p id="activation-details">Enter the license code from your company administrator.</p>
-          <form id="activation" class="customer-form">
-            <label for="license-code">License code</label>
-            <input id="license-code" name="code" type="text" required maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <label class="checkbox customer-check">
-              <input name="accept" type="checkbox" required>
-              <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
-            </label>
+          <h1 tabindex="-1">Sign in to Pilingual</h1>
+          <p id="activation-details">Sign in using your browser to connect this PC to your company. If your company hasn’t purchased a license yet, you can buy one there.</p>
+          <p class="small">Joining a team? Accept your administrator’s invitation first.</p>
+          <form id="sign-in" class="customer-form">
+            <div id="sign-in-fields" class="customer-form">
+              <label class="checkbox customer-check">
+                <input name="accept" type="checkbox" required>
+                <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+              </label>
+              <div class="customer-actions">
+                <button class="primary" type="submit">Sign in with Clerk</button>
+              </div>
+            </div>
             <div class="customer-actions">
-              <button class="primary" type="submit">Activate</button>
+              <button id="check-sign-in" class="secondary" type="button" hidden>Check sign-in</button>
+              <a id="sign-in-link" target="_blank" rel="noopener noreferrer" hidden>Reopen sign-in</a>
               <button id="manage-license" class="secondary" type="button" hidden>Manage license</button>
               <a id="activation-billing-link" target="_blank" rel="noopener" hidden>Open billing</a>
             </div>
           </form>
           <p id="activation-message" class="form-status" role="status"></p>
+          <details id="recovery" class="customer-recovery">
+            <summary>Use an administrator recovery code</summary>
+            <form id="activation" class="customer-form">
+              <label for="license-code">Recovery code</label>
+              <input id="license-code" name="code" type="text" required maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <label class="checkbox customer-check">
+                <input name="accept" type="checkbox" required>
+                <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
+              </label>
+              <button class="secondary" type="submit">Use recovery code</button>
+            </form>
+            <p id="recovery-message" class="form-status" role="status"></p>
+          </details>
           <div class="customer-links">
             <a href="#pricing">View pricing</a>
             <a href="#help">Get help</a>
@@ -149,7 +167,6 @@
               <div class="customer-links">
                 <a href="#privacy" data-policy="privacy">Privacy notice</a>
                 <a href="#agreement" data-policy="agreement">User agreement</a>
-                <a href="#activate">Activate with another code</a>
               </div>
             </section>
             <section class="customer-panel" aria-labelledby="devices-title">
@@ -157,11 +174,12 @@
               <p id="device-summary" class="small"></p>
               <ul id="devices" class="customer-list"></ul>
               <div class="customer-actions">
-                <button id="new-code" class="secondary" type="button" hidden>Generate activation code</button>
-                <button id="hide-code" class="quiet" type="button" hidden>Hide code</button>
+                <button id="new-code" class="secondary" type="button" hidden>Create team invitation</button>
+                <button id="copy-code" class="secondary" type="button" hidden>Copy invitation</button>
+                <button id="hide-code" class="quiet" type="button" hidden>Hide invitation</button>
               </div>
               <p id="new-code-message" class="form-status" role="status"></p>
-              <p id="new-code-note" class="small" hidden>Generating a code replaces the previous one for future activations.</p>
+              <p id="new-code-note" class="small" hidden>Share the invitation with the teammate who will sign in on their Windows PC.</p>
             </section>
             <section class="customer-panel" aria-labelledby="voices-title">
               <h2 id="voices-title">Saved voices</h2>
@@ -216,27 +234,10 @@
               <tr><th scope="row">With a valid partner code</th><td><strong>$405 USD today.</strong> Managed voice and renewal charges stay the same.</td></tr>
             </tbody>
           </table>
-          <form id="checkout" class="customer-form">
-            <label for="buyer-company">Company name</label>
-            <input id="buyer-company" name="companyName" maxlength="120" autocomplete="organization" required>
-            <label for="buyer-email">Billing email</label>
-            <input id="buyer-email" name="email" type="email" maxlength="254" autocomplete="email" required>
-            <label for="partner-code">Partner code (optional)</label>
-            <input id="partner-code" name="partnerCode" maxlength="128" autocomplete="off" spellcheck="false">
-            <label class="checkbox customer-check">
-              <input type="checkbox" name="accept" required>
-              <span>I agree to the <a href="#agreement" data-policy="agreement">User agreement</a>.</span>
-            </label>
-            <div class="customer-actions">
-              <button class="primary" type="submit">Review order</button>
-              <a href="#privacy" data-policy="privacy">Privacy notice</a>
-            </div>
-          </form>
-          <div id="claim-checkout" class="customer-actions">
-            <button id="claim" type="button" class="secondary">Check for completed purchase</button>
-            <a id="checkout-link" class="secondary export" target="_blank" rel="noopener" hidden>Open checkout</a>
+          <div class="customer-links">
+            <a href="#activate">Sign in to purchase</a>
+            <a href="#privacy" data-policy="privacy">Privacy notice</a>
           </div>
-          <p id="checkout-message" class="form-status" role="status"></p>
         </section>
       </main>
     </div>
@@ -273,7 +274,7 @@
       <p class="small">Release draft. The company contact, processing terms and retention periods are pending confirmation.</p>
       <p>Pilingual recognizes and translates speech on this PC. When transcript saving is on, this PC stores spoken text, translations and typed replies. Account has controls to change saving and delete saved transcripts. The diagnostics download contains technical session information and excludes transcript text.</p>
       <p>With an online voice, translated text is sent through the Pilingual service to Fish Audio to generate speech. If you create a voice, your named sample recording is sent to Fish Audio to create it. You can request removal of a saved voice in Account.</p>
-      <p>The Pilingual account service keeps your company and billing contact details, your PC’s activation and agreement acceptance, saved voice references, and counters for voice usage. Stripe handles checkout and payment details.</p>
+      <p>Clerk handles sign-in. The Pilingual account service keeps your company and billing contact details, your PC’s registration and agreement acceptance, saved voice references, and counters for voice usage. Stripe handles checkout and payment details.</p>
       <p>WhatsApp carries the call and handles call data under its own terms. Direct privacy requests to your company administrator while the Pilingual privacy contact is being finalized.</p>
       <button type="button" class="secondary" data-close="privacy">Close</button>
     </dialog>
@@ -281,26 +282,12 @@
     <dialog id="agreement" class="customer-dialog policy" aria-labelledby="agreement-title">
       <h2 id="agreement-title">User agreement</h2>
       <p class="small">Release draft · 16 November 2026. Support contact and full cancellation and renewal terms are pending confirmation.</p>
-      <p>Your organization can use Pilingual on approved Windows PCs within the device allowance on its order. The administrator manages registered PCs and gives activation codes to authorized operators.</p>
+      <p>Your organization can use Pilingual on approved Windows PCs within the device allowance on its order. The administrator manages registered PCs and invites authorized operators to sign in.</p>
       <p>The company license and first month of managed voice cost $450 USD today, or $405 USD with an eligible partner code. Managed voice costs $39 USD each month after the first month. The company license renews at $450 USD per year on a separate schedule. The administrator can review renewal and cancellation options in Manage billing.</p>
       <p>The managed voice allowance is shared across the company and resets each billing period. It covers about 432 minutes of generated English speech. Actual audio time varies by language.</p>
       <p>Operators must be authorized to use Pilingual on calls and must have permission to create and use a cloned voice. Follow your company’s rules for informing call participants and obtaining any permission required to process or save their speech. Operators accept this agreement for using Pilingual. Your company is responsible for its terms and notices for its callers.</p>
       <p>Contact your company administrator for operator support.</p>
       <button type="button" class="secondary" data-close="agreement">Close</button>
-    </dialog>
-
-    <dialog id="order-dialog" class="customer-dialog" aria-labelledby="order-title">
-      <h2 id="order-title">Review your order</h2>
-      <dl class="account-facts">
-        <div><dt>Today</dt><dd id="order-initial"></dd></div>
-        <div><dt>From month two</dt><dd id="order-monthly"></dd></div>
-        <div><dt>Annual renewal</dt><dd id="order-annual"></dd></div>
-      </dl>
-      <p id="order-message" class="form-status" role="status"></p>
-      <div class="customer-actions">
-        <button id="send-order" type="button" class="primary">Continue to checkout</button>
-        <button type="button" class="secondary" data-close="order-dialog">Back</button>
-      </div>
     </dialog>
 
     <dialog id="confirm-dialog" class="customer-dialog" aria-labelledby="confirm-title">

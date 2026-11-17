@@ -71,6 +71,21 @@
   margin-block: 5px;
 }
 
+.customer-recovery summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--accent);
+}
+
+.customer-recovery .customer-form {
+  margin-top: 12px;
+  justify-items: start;
+}
+
+.customer-recovery input[type="text"] {
+  width: 100%;
+}
+
 .customer input:not([type="checkbox"], [type="file"]) {
   min-height: 42px;
   min-width: 0;
@@ -280,7 +295,7 @@
   cursor: pointer;
 }
 
-#checkout-link, #billing-link, .customer #export {
+#billing-link, .customer #export {
   margin: 0;
 }
 

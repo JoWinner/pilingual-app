@@ -57,3 +57,19 @@ export const reserve = internalMutation({
     return success({ model, providerId });
   },
 });
+
+export const recordProviderFailure = internalMutation({
+  args: { tokenHash: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { tokenHash }) => {
+    const session = await deviceSession(ctx, tokenHash);
+    if (!session) return null;
+    const companyId = session.company._id;
+    const day = Math.floor(Date.now() / 86_400_000);
+    const row = await ctx.db.query("voiceFailureDays").withIndex("by_company_day", (q) =>
+      q.eq("companyId", companyId).eq("day", day)).unique();
+    if (row) await ctx.db.patch(row._id, { count: row.count + 1 });
+    else await ctx.db.insert("voiceFailureDays", { companyId, day, count: 1 });
+    return null;
+  },
+});

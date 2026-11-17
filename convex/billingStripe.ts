@@ -95,6 +95,7 @@ async function assessInvoicePayments(ctx: ActionCtx, stripe: Stripe, invoice: St
       stripeInvoiceId: invoice.id,
       stripeChargeId: charge.id,
       refundedAmount: portion,
+      chargeAmount: amount_paid ?? 0,
     });
   }
   return { refundTotal, defaultPaymentMethod };
@@ -174,6 +175,7 @@ async function fulfillCheckout(ctx: ActionCtx, stripe: Stripe, session: Stripe.C
       periodStart: coverage.start,
       periodEnd: coverage.end,
       amountPaid: firstInvoice.amount_paid,
+      paidAt: voiceStartsAt,
       eligibleAmount: coverage.eligibleAmount,
     },
   });
@@ -197,6 +199,7 @@ async function applyInvoice(ctx: ActionCtx, stripe: Stripe, stripeInvoiceId: str
       periodStart: coverage.start,
       periodEnd: coverage.end,
       amountPaid: invoice.amount_paid,
+      paidAt: invoice.status_transitions.paid_at ? invoice.status_transitions.paid_at * 1000 : undefined,
       eligibleAmount: coverage.eligibleAmount,
     },
   });
@@ -239,6 +242,7 @@ async function applyRefund(ctx: ActionCtx, stripe: Stripe, charge: Stripe.Charge
       stripeInvoiceId: invoice.id,
       stripeChargeId: charge.id,
       refundedAmount: refundPortion(refunded, invoice.amount, charge.amount),
+      chargeAmount: invoice.amount,
     });
   }
 }
@@ -293,6 +297,8 @@ export async function processStripeEvent(ctx: ActionCtx, stripe: Stripe, event: 
         await ctx.runMutation(internal.billingState.recordDispute, {
           stripeInvoiceId: invoice.id,
           stripeDisputeId: dispute.id,
+          stripeChargeId: charge.id,
+          chargeAmount: invoice.amount,
           status: dispute.status,
           amount: Math.round(dispute.amount * invoice.amount / Math.max(charge.amount, 1)),
           lastEventAt: event.created * 1000,
