@@ -51,6 +51,7 @@
   .portal select option { min-height: 42px; padding: 8px 10px; border-radius: 8px; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
   .portal select option:checked { background: var(--blue-soft); color: var(--blue); }
 }
+.affiliate .top { margin-block: 0; }
 .affiliate > main { width: min(calc(100% - 64px), 1160px); margin: 32px auto; }
 .affiliate-shell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 24px; }
 .affiliate-intro { padding: clamp(22px, 3vw, 36px); border-radius: 20px; background: var(--surface); display: flex; flex-direction: column; gap: 28px; }
@@ -72,7 +73,6 @@
 .affiliate .inline { display: flex; gap: 8px; align-items: end; }
 .affiliate .inline .field { flex: 1; }
 .affiliate .inline .button { min-height: 46px; }
-.affiliate-shell:has([data-view="earnings"]) .affiliate-intro figure { display: none; }
 .admin-shell { width: min(calc(100% - 64px), 1440px); margin: 24px auto; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; flex: 1; align-items: start; align-content: start; }
 .admin #admin-nav { display: flex; flex-direction: column; gap: 5px; padding: 8px; border-radius: 16px; background: var(--surface); }
 .admin #admin-nav a { display: flex; align-items: center; min-height: 44px; padding: 10px 12px; border-radius: var(--control-radius); color: var(--muted); font-size: 15px; font-weight: 650; }
@@ -110,7 +110,7 @@
   .admin-shell, .affiliate > main { width: calc(100% - 40px); }
 }
 @media (min-width: 1000px) {
-  .affiliate-shell:has([data-view="earnings"]) { grid-template-columns: minmax(220px, 29%) minmax(0, 1fr); }
+  .affiliate-shell { grid-template-columns: minmax(220px, 29%) minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .affiliate-shell, .admin-shell { grid-template-columns: minmax(0, 1fr); }

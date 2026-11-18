@@ -209,8 +209,10 @@ function showInvitation(focus, notice) {
 async function showEarnings(code, notice, focus = true) {
   activeCode = code;
   const activity = element("div", { class: "stack" }, feedback("Loading earnings…"));
-  const payoutView = element("div", { class: "stack" });
-  const totals = element("div");
+  const payoutView = element("div", { class: "stack" }, feedback("Loading payouts…"));
+  const totals = element("div", {}, metrics([
+    ["Available", "—"], ["Held", "—"], ["Paid", "—"], ["Earned", "—"], ["Adjustments", "—"],
+  ]));
   const active = accounts.find((account) => account.code === code);
   const chooser = accounts.length > 1 ? dropdown("Referral code", "affiliate", accounts.map(({ code }) => [code, code]), code) : null;
   chooser?.addEventListener("change", (event) => void showEarnings(event.target.value));
@@ -231,6 +233,7 @@ async function showEarnings(code, notice, focus = true) {
       if (revision !== currentView) return;
       if (!result.ready) {
         activity.replaceChildren(feedback("Earnings are being reconciled. Check back shortly."));
+        payoutView.replaceChildren(feedback("Payout history will be available when reconciliation finishes."));
         return;
       }
       const summary = result.summary;
@@ -253,6 +256,7 @@ async function showEarnings(code, notice, focus = true) {
       payoutView.replaceChildren(table("Payout history", ["Date", "Amount"], result.payouts.map((payout) => [date(payout.date), money(payout.amount)]), "No completed payouts yet."));
     } catch (error) {
       if (revision !== currentView) return;
+      if (!entries.length) payoutView.replaceChildren(feedback("Payout history could not be loaded."));
       activity.replaceChildren(feedback(errorMessage(error), true),
         button("Retry", () => load(cursor), "button subtle"));
     }
