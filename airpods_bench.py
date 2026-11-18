@@ -6,6 +6,14 @@ import sys
 import sounddevice as sd
 
 
+def refresh_audio_devices():
+    """Refresh PortAudio's cached device list before opening any streams."""
+    # sounddevice 0.5.5 exposes these expert APIs for device changes.
+    # Callers must ensure no stream is active in this process.
+    sd._terminate()
+    sd._initialize()
+
+
 def find_endpoint(direction, name="AirPods"):
     host_apis = sd.query_hostapis()
     matches = [

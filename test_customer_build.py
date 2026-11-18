@@ -128,14 +128,25 @@ class CustomerBuildTests(unittest.TestCase):
         blocked.exception.close()
         with urlopen(base + "/api/account", timeout=3) as response:
             self.assertEqual(json.load(response), {"companyName": "Acme"})
-        with patch("airpods_bench.find_endpoint", return_value=(1, {})):
+        with patch("airpods_bench.refresh_audio_devices") as refresh, \
+                patch("airpods_bench.find_endpoint", return_value=(1, {})):
             with urlopen(base + "/api/audio/setup", timeout=3) as response:
                 self.assertTrue(json.load(response)["ready"])
+            refresh.assert_called_once()
+            refresh.reset_mock()
+            server.board.current = {"id": 1, "status": "listening"}
+            try:
+                with urlopen(base + "/api/audio/setup", timeout=3) as response:
+                    self.assertTrue(json.load(response)["ready"])
+                refresh.assert_not_called()
+            finally:
+                server.board.current = None
         def missing_cable(direction, name):
             if name.startswith("Hi-Fi"):
                 raise RuntimeError("missing")
             return 1, {}
-        with patch("airpods_bench.find_endpoint", side_effect=missing_cable):
+        with patch("airpods_bench.refresh_audio_devices"), \
+                patch("airpods_bench.find_endpoint", side_effect=missing_cable):
             with urlopen(base + "/api/audio/setup", timeout=3) as response:
                 status = json.load(response)
             self.assertFalse(status["ready"])

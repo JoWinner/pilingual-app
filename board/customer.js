@@ -316,6 +316,7 @@ function sessionFeedback() {
   const record = state?.report?.session;
   const active = state?.active;
   const events = state?.report?.events || [];
+  const failure = events.findLast(event => event.kind === 'error' && event.message);
   const warning = events.findLast(event => event.code === 'voice_limit_reached' || event.code === 'voice_inactive');
   const recentWarning = warning && !history.value && record?.status === 'failed' &&
     settings.customerVoice.value !== 'offline';
@@ -326,7 +327,7 @@ function sessionFeedback() {
       active?.status === 'checking' ? 'Checking the audio devices…' :
       active?.status === 'listening' && active.input_mode === 'keyboard' ? 'Your microphone is paused while you type.' :
       record?.task === 'check' && record.status === 'passed' ? 'Audio is ready for calls.' :
-      failed ? 'Pilingual couldn’t open this session. Check your audio setup in Help.' : '');
+      failed ? failure?.message || 'Pilingual couldn’t open this session. Check your audio setup in Help.' : '');
   message('call-message', localNotice || transcriptStatus);
   const reportLink = byId('export');
   reportLink.hidden = !record?.id;
