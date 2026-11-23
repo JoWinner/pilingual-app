@@ -1,4 +1,4 @@
-export const AFFILIATE_AGREEMENT_VERSION = "pilingual-affiliate-clerk-2026-11-16";
+export const AFFILIATE_AGREEMENT_VERSION = "pilingual-affiliate-2026-11-17";
 export const INVITE_LINK_MS = 24 * 60 * 60_000;
 
 export function affiliateCode(value: unknown) {

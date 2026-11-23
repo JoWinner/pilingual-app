@@ -15,7 +15,7 @@ const modules = {
 };
 const origin = "https://sandbox.example.com";
 const issuer = "https://clerk.example.com";
-const agreementVersion = "pilingual-affiliate-clerk-2026-11-16";
+const agreementVersion = "pilingual-affiliate-2026-11-17";
 const register = makeFunctionReference<"action">("affiliateAuth:register");
 const linkExisting = makeFunctionReference<"action">("affiliateAuth:linkExisting");
 const acceptInvitation = makeFunctionReference<"action">("affiliateAuth:acceptInvitation");

@@ -169,7 +169,7 @@ test("verified affiliate sees the same signed Stripe checkout, renewals, and ref
   };
 
   const code = await partner.action(api.affiliateAuth.register, {
-    name: "Ear Partner", code: "ear", agreementVersion: "pilingual-affiliate-clerk-2026-11-16",
+    name: "Ear Partner", code: "ear", agreementVersion: "pilingual-affiliate-2026-11-17",
   });
   assert.equal(code, "EAR");
   assert.equal((await quote(" ear ")).initialAmount, 40_500);
@@ -189,7 +189,7 @@ test("verified affiliate sees the same signed Stripe checkout, renewals, and ref
   const secret = "a".repeat(43);
   const details = {
     deviceName: "Owner PC", claimSecret: secret, installationId: "i".repeat(43),
-    agreementVersion: "pilingual-user-2026-11-16",
+    agreementVersion: "pilingual-user-2026-11-17",
   };
   const started = await post("/v1/desktop/start", details);
   assert.equal(started.status, 200, await started.clone().text());

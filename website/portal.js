@@ -53,6 +53,7 @@ export function metrics(items) {
 
 export function setEnvironment(environment = config.environment) {
   for (const node of document.querySelectorAll("[data-environment]")) {
+    node.hidden = environment === "Production" && node.hasAttribute("data-sandbox-only");
     node.textContent = environment === "Production" ? "Production" : "Sandbox";
   }
 }

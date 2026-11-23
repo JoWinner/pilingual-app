@@ -12,7 +12,7 @@ const modules = {
   "../convex/speech.ts": () => import("../convex/speech"),
   "../convex/clones.ts": () => import("../convex/clones"),
 };
-const agreementVersion = "pilingual-user-2026-11-16";
+const agreementVersion = "pilingual-user-2026-11-17";
 const baseTime = Date.UTC(2026, 10, 29, 23, 59);
 const startsAt = Date.UTC(2026, 10, 15);
 const resetAt = Date.UTC(2026, 11, 15);

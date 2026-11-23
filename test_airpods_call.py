@@ -12,6 +12,21 @@ import airpods_bench as bench
 
 
 class EndpointTests(unittest.TestCase):
+    def test_refresh_detects_an_airpods_microphone_connected_after_initialization(self):
+        cached = []
+        microphone = dict(name="Headset (AirPods Pro)", hostapi=0,
+                          max_input_channels=1, max_output_channels=0)
+        def initialize():
+            cached.append(microphone)
+        with patch.object(bench.sd, "query_devices", side_effect=lambda: cached), \
+                patch.object(bench.sd, "query_hostapis", return_value=[{"name": "Windows WASAPI"}]), \
+                patch.object(bench.sd, "_terminate"), \
+                patch.object(bench.sd, "_initialize", side_effect=initialize):
+            with self.assertRaisesRegex(RuntimeError, "Expected one AirPods"):
+                bench.find_endpoint("input")
+            bench.refresh_audio_devices()
+            self.assertEqual(bench.find_endpoint("input")[1]["name"], microphone["name"])
+
     @patch.object(bench.sd, 'query_hostapis', return_value=[{
         'name': 'Windows WASAPI', 'devices': [0, 1],
         'default_input_device': -1, 'default_output_device': 0,

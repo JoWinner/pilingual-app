@@ -54,6 +54,13 @@ function purchaseForm() {
     element("p", {}, "The company license costs $450 per year and includes the first month of managed voice. Voice is $39 per month starting in month two. A valid affiliate code takes 10% off your first payment."),
     field("Company name", { name: "companyName", maxlength: "160", required: true }),
     field("Affiliate code (optional)", { name: "partnerCode", maxlength: "63" }),
+    element("p", {},
+      "Before paying, review the ",
+      element("a", { class: "text-button", href: "/legal/terms.html#billing", target: "_blank", rel: "noopener noreferrer" }, "billing, cancellation and refund terms (opens in a new tab)"),
+      "."),
+    element("label", { class: "check" },
+      element("input", { type: "checkbox", name: "acceptTerms", required: true }),
+      element("span", {}, "I accept the Terms and Conditions and authorize the $450 annual license renewal and $39 monthly voice payments starting in month two, until I cancel the relevant subscription.")),
     submit, status);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -75,8 +82,15 @@ function purchaseForm() {
 
 function requestView(details) {
   const name = details.deviceName;
-  if (details.approved) return element("p", { role: "status" },
-    `Return to Pilingual on ${name}. The app will finish registering this PC.`);
+  if (details.approved) {
+    select("#connection-title").textContent = "PC connection approved";
+    return element("div", { class: "connection-result", role: "status" },
+      element("span", { class: "connection-mark", "aria-hidden": "true" }, "✓"),
+      element("p", {}, "Return to the Pilingual app to finish connecting."),
+      element("p", { class: "connected-device" }, name),
+      element("p", { class: "muted" }, "You can close this browser tab."));
+  }
+  select("#connection-title").textContent = "Connect your PC";
   if (details.checkoutFailed) return element("p", { role: "status" },
     "Checkout ended. Start another sign-in request in the Windows app to try again.");
   if (details.checkoutPending) return element("div", { class: "stack" },
@@ -100,6 +114,7 @@ function requestView(details) {
 
 async function render() {
   const current = ++version;
+  select("#connection-title").textContent = "Connect your PC";
   unmount?.();
   unmount = undefined;
   signOut.hidden = !clerk.session;

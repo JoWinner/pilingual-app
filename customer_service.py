@@ -15,7 +15,7 @@ from uuid import uuid4
 from voice_providers import OPENER, PCM_RATE, VoiceError
 
 
-AGREEMENT_VERSION = "pilingual-user-2026-11-16"
+AGREEMENT_VERSION = "pilingual-user-2026-11-17"
 
 
 class ServiceError(ValueError):

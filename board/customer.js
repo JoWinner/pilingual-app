@@ -7,7 +7,7 @@ const history = byId('history');
 const feed = byId('transcript-list');
 const voiceForm = byId('voice-upload');
 const voiceDialog = byId('voice-dialog');
-const termsVersion = 'pilingual-user-2026-11-16';
+const termsVersion = 'pilingual-user-2026-11-17';
 const allowanceBytes = 600_000;
 const allowanceMinutes = 432;
 const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium'});
@@ -316,6 +316,7 @@ function sessionFeedback() {
   const record = state?.report?.session;
   const active = state?.active;
   const events = state?.report?.events || [];
+  const failure = events.findLast(event => event.kind === 'error' && event.message);
   const warning = events.findLast(event => event.code === 'voice_limit_reached' || event.code === 'voice_inactive');
   const recentWarning = warning && !history.value && record?.status === 'failed' &&
     settings.customerVoice.value !== 'offline';
@@ -326,7 +327,7 @@ function sessionFeedback() {
       active?.status === 'checking' ? 'Checking the audio devices…' :
       active?.status === 'listening' && active.input_mode === 'keyboard' ? 'Your microphone is paused while you type.' :
       record?.task === 'check' && record.status === 'passed' ? 'Audio is ready for calls.' :
-      failed ? 'Pilingual couldn’t open this session. Check your audio setup in Help.' : '');
+      failed ? failure?.message || 'Pilingual couldn’t open this session. Check your audio setup in Help.' : '');
   message('call-message', localNotice || transcriptStatus);
   const reportLink = byId('export');
   reportLink.hidden = !record?.id;
@@ -905,6 +906,33 @@ byId('save-transcripts').addEventListener('change', event => {
 byId('clear-history').addEventListener('click', clearHistory);
 byId('billing').addEventListener('click', openBilling);
 byId('manage-license').addEventListener('click', openBilling);
+byId('audio-setup-check').addEventListener('click', async () => {
+  const check = byId('audio-setup-check');
+  check.disabled = true;
+  message('audio-setup-message', 'Checking the connected audio components…');
+  try {
+    const status = await request('audio/setup');
+    byId('audio-setup-devices').replaceChildren(...status.devices.map(device => {
+      const item = document.createElement('li');
+      item.textContent = device.name + (device.ready ? ' — Ready' : ' — Connect or install, then check again');
+      return item;
+    }));
+    message('audio-setup-message', status.ready
+      ? 'All audio components are available. Select the WhatsApp devices below, then run Check audio from Call.'
+      : 'Complete the missing components using the links below.');
+  } catch {
+    message('audio-setup-message', 'Couldn’t check audio components. Connect your AirPods and try again.');
+  } finally {
+    check.disabled = false;
+  }
+});
+byId('audio-settings').addEventListener('click', async () => {
+  try {
+    await request('audio/settings', {});
+  } catch {
+    message('audio-setup-message', 'Open Windows Settings and choose System, then Sound.');
+  }
+});
 byId('hide-code').addEventListener('click', hideActivationCode);
 byId('copy-code').addEventListener('click', async () => {
   const invitation = byId('new-code-message').textContent;

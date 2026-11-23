@@ -70,8 +70,20 @@ export function mountSignIn(clerk, container, returnUrl) {
     forceRedirectUrl: target.href,
     signUpForceRedirectUrl: target.href,
     appearance: {
-      variables: { colorPrimary: "#1251d5", borderRadius: "4px" },
-      elements: { rootBox: { maxWidth: "100%" }, cardBox: { maxWidth: "100%" } },
+      variables: {
+        colorPrimary: "#1947b4", colorBackground: "#fffaf1", colorText: "#1b2233",
+        colorInputBackground: "#fffdf8", colorInputText: "#1b2233",
+        borderRadius: "11px", fontFamily: '"Segoe UI", Arial, sans-serif',
+      },
+      elements: {
+        rootBox: { width: "100%", maxWidth: "100%" },
+        cardBox: { width: "100%", maxWidth: "100%", boxShadow: "none" },
+        card: { padding: "24px", boxShadow: "none" },
+        headerTitle: { fontSize: "22px", lineHeight: "1.25", fontWeight: 700, letterSpacing: "-.025em" },
+        formButtonPrimary: { minHeight: "44px", fontSize: "15px", fontWeight: 650, backgroundImage: "none", boxShadow: "none" },
+        socialButtonsBlockButton: { minHeight: "44px" },
+        formFieldInput: { minHeight: "44px", fontSize: "15px" },
+      },
     },
   });
   return () => clerk.unmountSignIn(container);

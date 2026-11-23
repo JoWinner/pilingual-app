@@ -2,12 +2,12 @@ import { config } from "../portal-config.js";
 import { ClerkRequestError, convexCall, loadClerk, mountSignIn } from "../clerk.js";
 import { button, date, dropdown, element, feedback, field, focusHeading, formValues, metrics, money, offering, select, setEnvironment, table } from "../portal.js";
 
-const agreementVersion = "pilingual-affiliate-clerk-2026-11-16";
+const agreementVersion = "pilingual-affiliate-2026-11-17";
 const invitationKey = "pilingual-affiliate-invitation";
 const view = select("#affiliate-view");
 const messages = {
   affiliate_access_required: "This referral code is unavailable for this account.",
-  affiliate_link_unavailable: "This code could not be linked. Use the verified email address on the affiliate account, or contact Jofolio.",
+  affiliate_link_unavailable: "This code could not be linked. Use the verified email address on the affiliate account, or contact Pilingual support.",
   affiliate_already_registered: "You already have a referral code. Open your earnings to find it.",
   code_unavailable: "That code is unavailable. Choose a different code.",
   identity_service_unavailable: "Pilingual could not check your email verification. Try again.",
@@ -72,7 +72,7 @@ function submitForm(fields, label, action) {
 
 function agreement() {
   return element("div", { class: "stack" },
-    element("a", { class: "text-button", href: "#agreement" }, "Read the affiliate agreement"),
+    element("a", { class: "text-button", href: "/legal/affiliate-agreement.html", target: "_blank", rel: "noopener noreferrer" }, "Read the affiliate agreement (opens in a new tab)"),
     element("label", { class: "check" }, element("input", { name: "accepted", type: "checkbox", required: true }),
       "I accept the affiliate agreement."));
 }
@@ -96,7 +96,7 @@ async function signOut() {
 
 function showSignIn(focus = true) {
   const mount = element("div");
-  setView("signin", "Sign in to Pilingual", [
+  setView("signin", "Affiliate account", [
     element("p", {}, "Use your account to create a referral code or check your earnings."),
     mount,
   ], focus);
@@ -209,8 +209,10 @@ function showInvitation(focus, notice) {
 async function showEarnings(code, notice, focus = true) {
   activeCode = code;
   const activity = element("div", { class: "stack" }, feedback("Loading earnings…"));
-  const payoutView = element("div", { class: "stack" });
-  const totals = element("div");
+  const payoutView = element("div", { class: "stack" }, feedback("Loading payouts…"));
+  const totals = element("div", {}, metrics([
+    ["Available", "—"], ["Held", "—"], ["Paid", "—"], ["Earned", "—"], ["Adjustments", "—"],
+  ]));
   const active = accounts.find((account) => account.code === code);
   const chooser = accounts.length > 1 ? dropdown("Referral code", "affiliate", accounts.map(({ code }) => [code, code]), code) : null;
   chooser?.addEventListener("change", (event) => void showEarnings(event.target.value));
@@ -231,6 +233,7 @@ async function showEarnings(code, notice, focus = true) {
       if (revision !== currentView) return;
       if (!result.ready) {
         activity.replaceChildren(feedback("Earnings are being reconciled. Check back shortly."));
+        payoutView.replaceChildren(feedback("Payout history will be available when reconciliation finishes."));
         return;
       }
       const summary = result.summary;
@@ -253,6 +256,7 @@ async function showEarnings(code, notice, focus = true) {
       payoutView.replaceChildren(table("Payout history", ["Date", "Amount"], result.payouts.map((payout) => [date(payout.date), money(payout.amount)]), "No completed payouts yet."));
     } catch (error) {
       if (revision !== currentView) return;
+      if (!entries.length) payoutView.replaceChildren(feedback("Payout history could not be loaded."));
       activity.replaceChildren(feedback(errorMessage(error), true),
         button("Retry", () => load(cursor), "button subtle"));
     }

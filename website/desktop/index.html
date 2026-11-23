@@ -12,19 +12,26 @@
   <link rel="stylesheet" href="/portal.css">
   <script type="module" src="/desktop/desktop.js"></script>
 </head>
-<body class="portal admin">
+<body class="portal desktop">
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="top">
     <a class="brand" href="/"><img src="/assets/pilingual-logo.png" alt="" width="55" height="34">Pilingual</a>
-    <p class="environment" data-environment>Sandbox</p>
+    <p class="environment" data-environment data-sandbox-only hidden>Sandbox</p>
     <button class="button light" type="button" id="desktop-signout" hidden>Sign out</button>
   </header>
   <main id="main" tabindex="-1">
-    <section class="admin-gate">
-      <h1>Connect your Windows PC</h1>
+    <section class="connection-card" aria-labelledby="connection-title">
+      <h1 id="connection-title">Connect your PC</h1>
       <div class="stack" id="desktop-view"><p role="status">Loading sign-in…</p></div>
       <noscript><p>Enable JavaScript to connect this PC.</p></noscript>
     </section>
   </main>
+  <footer class="site-footer">
+    <nav aria-label="Policies">
+      <a href="/legal/terms.html">Terms and Conditions</a>
+      <a href="/legal/usage.html">Usage Policy</a>
+      <a href="/legal/user-agreement.html">User Agreement</a>
+    </nav>
+  </footer>
 </body>
 </html>

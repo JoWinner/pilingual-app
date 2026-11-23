@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -29,7 +30,8 @@ from piper import PiperVoice, SynthesisConfig
 from airpods_bench import find_endpoint
 from languages import LANGUAGES, translation_steps
 
-MODELS = Path(__file__).resolve().parent / ".models"
+MODELS = (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pi-lingual" / "models"
+          if getattr(sys, "frozen", False) else Path(__file__).resolve().parent / ".models")
 MANDARIN_VOICE = "vits-zh-aishell3"
 MANDARIN_MODEL = "vits-aishell3.int8.onnx"
 MANDARIN_RULES = ("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
@@ -58,7 +60,7 @@ def download(url, destination):
 
 
 def prepare_recognizer(model="base"):
-    MODELS.mkdir(exist_ok=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
     whisper = MODELS / f"whisper-{model}"
     if not all((whisper / name).is_file() for name in ("model.bin", "tokenizer.json", "config.json")):
         print(f"Downloading multilingual Whisper {model}…", flush=True)
@@ -67,7 +69,7 @@ def prepare_recognizer(model="base"):
 
 
 def prepare_vad():
-    MODELS.mkdir(exist_ok=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
     download(f"{SHERPA_RELEASES}/asr-models/silero_vad.onnx", MODELS / "silero_vad.onnx")
 
 
@@ -77,7 +79,7 @@ def prepare_translation(source, target):
     package = f"translate-{direction}-{version}"
     translation = MODELS / package
     if not translation.is_dir():
-        MODELS.mkdir(exist_ok=True)
+        MODELS.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=MODELS) as directory:
             temporary = Path(directory)
             archive = temporary / f"{package}.argosmodel"
@@ -91,7 +93,7 @@ def prepare_translation(source, target):
 
 def prepare_voice(language, *, prefer_cached=False):
     target = LANGUAGES[language].model_code
-    MODELS.mkdir(exist_ok=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
     if target == "zh":
         voice = MODELS / MANDARIN_VOICE
         files = (MANDARIN_MODEL, "lexicon.txt", "tokens.txt", *MANDARIN_RULES)
