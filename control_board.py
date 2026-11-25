@@ -4,6 +4,7 @@ import argparse
 import ctypes
 import io
 import json
+import multiprocessing
 import os
 import sqlite3
 import sys
@@ -26,6 +27,7 @@ from customer_service import (
     AGREEMENT_VERSION, CustomerService, ManagedCallVoice, ManagedVoiceError, ServiceError, WindowsVault,
 )
 from languages import LANGUAGES, default_caller
+from windows_voice import WindowsVoiceUnavailable
 from voice_providers import (
     CLONE_FORMATS, MAX_CLONE_BYTES, PCM_RATE, PROVIDERS, VoiceConfigError, VoiceError,
     clone_status, create_clone, load_cloud_voice, valid_clone_id,
@@ -36,8 +38,17 @@ DATA = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pi-lingual"
 DEFAULTS = {"mode": "dub", "language": "en", "caller_language": "zh", "model": "base", "seconds": 20,
             "pause": 0.9, "denoise": False, "voice_provider": "local", "voice_clone": ""}
 INSTANCE = {"app": "pilingual-control-board", "version": 1}
-CUSTOMER_SETTINGS = {"mode", "language", "caller_language", "customerVoice", "save_transcripts"}
+CUSTOMER_SETTINGS = {"mode", "language", "caller_language", "customerVoice", "save_transcripts", "engine"}
 PRIVATE_SESSION_START = 2**52
+CALL_WORKER = multiprocessing.get_context("spawn")
+CALL_STOP_GRACE = 0.65
+CALL_STARTUP_TIMEOUT = 180
+CUSTOMER_AUDIO_ERROR = "Couldn’t open Windows audio. Run Check audio or open Help."
+MODEL_SETUP_ERRORS = {
+    "speech_models": "Couldn’t prepare speech recognition. Check your internet connection and try again.",
+    "language_models": "Couldn’t prepare the selected languages. Check your internet connection and try again.",
+    "offline_voice": "Couldn’t prepare the offline voice. Check your internet connection and try again.",
+}
 PREVIEW_LINES = {
     "en": "Hello, how can I help you today?", "zh": "您好，今天有什么可以帮您？",
     "ar": "مرحبًا، كيف يمكنني مساعدتك اليوم؟", "de": "Guten Tag, wie kann ich Ihnen helfen?",
@@ -85,15 +96,21 @@ def validate_settings(values):
 
 
 def customer_settings(values):
-    if not isinstance(values, dict) or values.keys() - CUSTOMER_SETTINGS:
+    if not isinstance(values, dict) or values.keys() - (CUSTOMER_SETTINGS | {"realtime_consent"}):
         raise ValueError("Check your call settings and try again.")
     voice = values.get("customerVoice", "standard")
     save = values.get("save_transcripts", False)
+    engine = values.get('engine', 'offline')
+    if engine not in ('offline', 'realtime'):
+        raise ValueError('Choose realtime or offline translation.')
     if not isinstance(voice, str) or not valid_clone_id(voice) or type(save) is not bool:
         raise ValueError("Choose a voice and try again.")
     settings = validate_settings({key: value for key, value in values.items()
                                   if key in ("mode", "language", "caller_language")})
-    return settings | {"customerVoice": voice, "save_transcripts": save}
+    result = settings | {"customerVoice": voice, "save_transcripts": save, "engine": engine}
+    if values.get("realtime_consent") is True:
+        result["_realtime_consent"] = True
+    return result
 
 
 class Store:
@@ -264,6 +281,109 @@ class Conflict(ValueError):
     pass
 
 
+def run_audio_task(settings, task, stopped, emit, mic_allowed, *, voices=None,
+                   typed_pending=None, refresh=True, relay=None):
+    from airpods_bench import find_endpoint, refresh_audio_devices
+    from airpods_call import check_audio, run_call, run_transcription, select_routes, single_session
+    from airpods_translate import open_input
+    from sounddevice import WasapiSettings
+
+    dubbing = settings["mode"] == "dub"
+    with single_session():
+        if refresh:
+            refresh_audio_devices()
+        emit("start", message=("Checking Windows audio streams." if task == "check"
+                               else "Opening audio and loading offline models."))
+        if stopped.is_set():
+            return "stopped"
+        device = select_routes() if dubbing else find_endpoint("input")[0]
+        if dubbing:
+            check_audio(device)
+        if stopped.is_set():
+            return "stopped"
+        if task == "check":
+            if not dubbing:
+                with open_input(device, WasapiSettings(auto_convert=True)):
+                    pass
+            emit("check", message=("All four audio streams opened together." if dubbing
+                                   else "The AirPods microphone opened successfully."))
+            return "passed"
+        if dubbing and settings.get('engine') == 'realtime':
+            from app_realtime import run_app_realtime, run_managed_realtime
+            if relay is None:
+                run_app_realtime(device, settings, stopped, emit, mic_allowed)
+            else:
+                run_managed_realtime(device, settings, stopped, emit, mic_allowed, *relay)
+            return 'stopped'
+        options = {key: settings[key] for key in ("language", "model", "seconds", "pause", "denoise")}
+        if dubbing:
+            options.update(caller_language=settings["caller_language"], typed_pending=typed_pending)
+            options.update(voices or {})
+        runner = run_call if dubbing else run_transcription
+        runner(device, **options, stopped=stopped, emit=emit, mic_allowed=mic_allowed)
+        return "stopped"
+
+
+def customer_audio_worker(events, stopped, input_state, pending, settings, task, service_location, relay_url=None):
+    # A windowed PyInstaller child has no console streams.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+
+    def watch_parent():
+        multiprocessing.parent_process().join()
+        os._exit(1)
+
+    Thread(target=watch_parent, daemon=True).start()
+    send_lock = Lock()
+    stage = None
+
+    def emit(kind, **detail):
+        nonlocal stage
+        if kind == "preparing":
+            stage = detail.get("area")
+        elif kind == "ready":
+            stage = "live"
+        with send_lock:
+            events.send((kind, detail))
+
+    def mic_allowed(captured_at):
+        enabled, since = input_state[:]
+        return enabled and captured_at >= since
+
+    with events:
+        try:
+            emit("preparing", message="Opening Windows audio…")
+            voices = {"print_transcript": False}
+            relay = None
+            if service_location is not None:
+                service = CustomerService(*service_location)
+                if relay_url:
+                    token = service.credentials.get("token")
+                    if not token:
+                        raise ServiceError("Sign in to this PC first.", 401, "device_revoked")
+                    relay = (relay_url, token)
+                else:
+                    call_id = uuid4().hex
+                    voices.update(outgoing_cloud=ManagedCallVoice(service, call_id, settings["customerVoice"]),
+                                  incoming_cloud=ManagedCallVoice(service, call_id, "standard"))
+            status = run_audio_task(settings, task, stopped, emit, mic_allowed,
+                                    voices=voices, typed_pending=pending, refresh=False, relay=relay)
+        except Exception as error:
+            details = {"customer_safe": True}
+            if isinstance(error, (ManagedVoiceError, ServiceError)):
+                details["code"] = error.code
+            message = CustomerBoard.error_message(error)
+            if message == CUSTOMER_AUDIO_ERROR:
+                message = MODEL_SETUP_ERRORS.get(stage, message)
+                if stage == "live":
+                    message = "Translation ended unexpectedly. Run Check audio and try again."
+            emit("error", message=message, **details)
+            status = "failed"
+        emit("finished", status=status)
+
+
 class Board:
     def __init__(self, store):
         self.store = store
@@ -302,6 +422,9 @@ class Board:
     def error_message(self, error):
         return str(error) or type(error).__name__
 
+    def reply_queue(self):
+        return Queue(maxsize=3)
+
     def start(self, settings, task):
         with self.lock:
             if self.closing:
@@ -312,8 +435,9 @@ class Board:
             self.current = {"id": session, "stop": Event(), "level": 0, "muted": False,
                             "input": (True, 0), "language": settings["language"],
                             "status": "checking" if task == "check" else "starting"}
-            if task == "session" and settings["mode"] == "dub":
-                self.current["typed_pending"] = Queue(maxsize=3)
+            self.current['engine'] = settings.get('engine', 'offline')
+            if task == "session" and settings["mode"] == "dub" and settings.get('engine') != 'realtime':
+                self.current["typed_pending"] = self.reply_queue()
             Thread(target=self.run, args=(session, settings, task, self.current["stop"]),
                    daemon=True).start()
             return session
@@ -330,11 +454,16 @@ class Board:
         enabled, since = active["input"]
         return enabled and captured_at >= since
 
+    def update_input(self, active, enabled):
+        active["input"] = (enabled, perf_counter())
+
     def set_input(self, session, mode):
         if type(session) is not int or mode not in ("mic", "keyboard"):
             raise ValueError("Invalid transcript input mode.")
         with self.lock:
             active = self.current
+            if active is not None and active.get('engine') == 'realtime':
+                raise Conflict('Typed replies are available in offline translation mode.')
             if active is None or active["id"] != session or active["status"] != "listening":
                 raise Conflict("The live session changed. Try again when it is listening.")
             enabled = mode == "mic"
@@ -342,7 +471,7 @@ class Board:
                 self.store.event(session, "input", message=(
                     "Local microphone resumed." if enabled else "Local microphone paused for typing."
                 ))
-                active["input"] = (enabled, perf_counter())
+                self.update_input(active, enabled)
                 active["level"] = 0
                 active["muted"] = False
 
@@ -377,56 +506,27 @@ class Board:
 
         def emit(kind, **detail):
             with self.lock:
+                if active["status"] == "stopping" and kind != "stop":
+                    return
                 if kind == "level":
                     if detail["route"] != "You hear":
                         self.current["level"] = detail["level"]
                         self.current["muted"] = detail["suppressed"]
                     return
+                if kind == "preparing":
+                    active["message"] = detail["message"]
+                    if active.get('engine') == 'realtime' and active['status'] == 'listening':
+                        active['status'] = 'starting'
+                    if detail.get("transient"):
+                        return
                 self.store.event(session, kind, **detail)
                 if kind == "ready" and not stopped.is_set():
                     self.current["status"] = "listening"
+                    active.pop("message", None)
 
         status = "failed"
         try:
-            dubbing = settings["mode"] == "dub"
-            voices = self.voice_options(settings) if dubbing and task == "session" else {}
-            from airpods_bench import find_endpoint, refresh_audio_devices
-            from airpods_call import check_audio, run_call, run_transcription, select_routes, single_session
-            from airpods_translate import open_input
-            from sounddevice import WasapiSettings
-
-            with single_session():
-                refresh_audio_devices()
-                emit("start", message=("Checking Windows audio streams." if task == "check"
-                                       else "Opening audio and loading offline models."))
-                if stopped.is_set():
-                    status = "stopped"
-                    return
-                device = select_routes() if dubbing else find_endpoint("input")[0]
-                if task == "check":
-                    if dubbing:
-                        check_audio(device)
-                    else:
-                        with open_input(device, WasapiSettings(auto_convert=True)):
-                            pass
-                    status = "passed"
-                    emit("check", message=("All four audio streams opened together." if dubbing
-                                           else "The AirPods microphone opened successfully."))
-                else:
-                    if dubbing:
-                        check_audio(device)
-                    options = {key: settings[key] for key in ("language", "caller_language", "model",
-                                                               "seconds", "pause", "denoise")}
-                    if not dubbing:
-                        options.pop("caller_language", None)
-                    else:
-                        options["typed_pending"] = active["typed_pending"]
-                        options.update(voices)
-                    runner = run_call if dubbing else run_transcription
-                    runner(device, **options, stopped=stopped, emit=emit,
-                           mic_allowed=lambda captured_at: self.mic_allowed(active, captured_at))
-                    status = "stopped"
-                    emit("stop", message="Session stopped.")
+            status = self.run_task(settings, task, stopped, emit, active)
         except (VoiceConfigError, VoiceError, ServiceError) as error:
             details = {"customer_safe": True} if isinstance(self, CustomerBoard) else {}
             if isinstance(error, (ManagedVoiceError, ServiceError)):
@@ -438,16 +538,29 @@ class Board:
         finally:
             with self.lock:
                 try:
+                    if active["status"] == "stopping":
+                        status = "stopped"
+                    if status == "stopped":
+                        self.store.event(session, "stop", message="Session stopped.")
                     self.store.finish(session, status)
                 finally:
                     self.current = None
+
+    def run_task(self, settings, task, stopped, emit, active):
+        voices = self.voice_options(settings) if settings["mode"] == "dub" and task == "session" else {}
+        return run_audio_task(settings, task, stopped, emit,
+                              lambda captured_at: self.mic_allowed(active, captured_at),
+                              voices=voices, typed_pending=active.get("typed_pending"))
 
     def state(self, selected, *, full=False):
         with self.lock:
             active = None
             if self.current:
                 active = {key: self.current[key] for key in ("id", "status", "level", "muted")}
+                if "message" in self.current:
+                    active["message"] = self.current["message"]
                 active["input_mode"] = "mic" if self.current["input"][0] else "keyboard"
+                active['engine'] = self.current.get('engine', 'offline')
             recent = self.store.recent()
             session = selected or (active["id"] if active else (recent[0]["id"] if recent else None))
             report = self.store.report(session, recent_only=not full) if session else None
@@ -542,16 +655,62 @@ def customer_report(report, *, diagnostics=False):
 
 
 class CustomerBoard(Board):
-    def __init__(self, store, service):
+    def __init__(self, store, service, *, local_realtime=False):
         super().__init__(store)
         self.service = service
         self.account_lock = Lock()
+        from model_downloads import ModelDownloads
+        self.downloads = ModelDownloads(self.lock)
+        self.previewing = False
+        self.local_realtime = local_realtime
+        if local_realtime:
+            from customer_voices import CustomerVoices
+            self.customer_voices = CustomerVoices(store.saved)
 
     def start(self, settings, task):
         with self.account_lock:
+            with self.lock:
+                if self.downloads.active is not None or self.previewing:
+                    raise Conflict("Finish or cancel the model download before starting a call.")
             return self.start_for_account(settings, task)
 
+    def download_model(self, model_id):
+        with self.account_lock, self.lock:
+            if self.current is not None or self.closing or self.previewing:
+                raise Conflict("Stop translation or voice preview before downloading models.")
+            self.downloads.start(model_id)
+
+    def close(self):
+        with self.lock:
+            if self.downloads.active is not None:
+                raise Conflict("Cancel the model download before closing Pilingual.")
+        super().close()
+
     def start_for_account(self, settings, task):
+        if settings.get('engine') == 'realtime' and task == 'session':
+            from app_realtime import realtime_targets, validate_realtime
+            from realtime_client import valid_endpoint
+            realtime_targets(settings)
+            if settings['customerVoice'] == 'offline':
+                raise ValueError('Choose an online voice for live translation.')
+            if self.local_realtime:
+                if settings['customerVoice'] != 'standard':
+                    settings = settings | {'_realtime_voice': self.customer_voices.resolve(settings['customerVoice'])}
+                validate_realtime(settings)
+            else:
+                if settings.get('_realtime_consent') is not True:
+                    raise ValueError('Everyone on this call must agree to online audio processing.')
+                account = self.service.account()
+                plan = (account or {}).get('realtime') or {}
+                url = plan.get('relayUrl')
+                if not isinstance(url, str) or not url.startswith('wss://') or not valid_endpoint(url):
+                    raise ServiceError('Live translation is unavailable on this account.', 403, 'realtime_inactive')
+                if plan.get('remainingMs', 0) <= 0:
+                    raise ServiceError('Your live translation minutes are used up.', 429, 'live_limit_reached')
+                settings = settings | {'_relay_url': url}
+            return super().start(settings, task)
+        if self.local_realtime and settings['customerVoice'] == 'offline':
+            return super().start(settings, task)
         if task == "session":
             account = self.service.account()
             if not account:
@@ -572,17 +731,87 @@ class CustomerBoard(Board):
                 raise Conflict("Stop translation before switching the account on this PC.")
             return operation()
 
-    def voice_options(self, settings):
-        options = {"print_transcript": False}
-        choice = settings["customerVoice"]
-        if choice == "offline":
-            return options
-        call_id = uuid4().hex
-        return options | {"outgoing_cloud": ManagedCallVoice(self.service, call_id, choice),
-                          "incoming_cloud": ManagedCallVoice(self.service, call_id, "standard")}
+    def reply_queue(self):
+        return CALL_WORKER.Queue(maxsize=3)
 
-    def error_message(self, error):
-        if isinstance(error, (VoiceError, ServiceError)):
+    def update_input(self, active, enabled):
+        super().update_input(active, enabled)
+        active["worker_input"][:] = active["input"]
+
+    def run(self, session, settings, task, stopped):
+        pending = self.current.get("typed_pending")
+        try:
+            super().run(session, settings, task, stopped)
+        finally:
+            if pending is not None:
+                pending.cancel_join_thread()
+                pending.close()
+
+    def run_task(self, settings, task, stopped, emit, active):
+        if stopped.is_set():
+            return "stopped"
+        service_location = None
+        relay_url = settings.get('_relay_url')
+        if (relay_url or (task == "session" and settings["mode"] == "dub"
+                          and settings["customerVoice"] != "offline" and settings.get('engine') != 'realtime')):
+            service_location = (self.service.url, self.service.vault)
+        worker_stopped = CALL_WORKER.Event()
+        input_state = CALL_WORKER.Array("d", active["input"])
+        active["worker_input"] = input_state
+        receiver, sender = CALL_WORKER.Pipe(duplex=False)
+        worker = CALL_WORKER.Process(
+            target=customer_audio_worker,
+            args=(sender, worker_stopped, input_state, active.get("typed_pending"),
+                  settings, task, service_location, relay_url),
+            daemon=True,
+        )
+        with receiver, sender:
+            try:
+                worker.start()
+                sender.close()
+                deadline = perf_counter() + CALL_STARTUP_TIMEOUT
+                while not stopped.is_set():
+                    if perf_counter() >= deadline:
+                        emit("error", customer_safe=True, message=(
+                            "Getting ready timed out. Check your audio and internet connection, then try again."
+                        ))
+                        return "failed"
+                    if not receiver.poll(0.05):
+                        if not worker.is_alive():
+                            break
+                        continue
+                    try:
+                        kind, detail = receiver.recv()
+                    except EOFError:
+                        break
+                    if kind == "finished":
+                        return detail["status"]
+                    if kind == "preparing":
+                        deadline = perf_counter() + CALL_STARTUP_TIMEOUT
+                    elif kind == "ready":
+                        deadline = float("inf")
+                    emit(kind, **detail)
+                if stopped.is_set():
+                    return "stopped"
+                emit("error", customer_safe=True,
+                     message="Pilingual’s audio engine closed unexpectedly. Try again.")
+                return "failed"
+            finally:
+                if worker.pid is not None:
+                    if worker.is_alive():
+                        worker_stopped.set()
+                        worker.join(CALL_STOP_GRACE)
+                    if worker.is_alive():
+                        worker.terminate()
+                    worker.join()
+                worker.close()
+
+    @staticmethod
+    def error_message(error):
+        from realtime_translation import TranslationError
+        if isinstance(error, VoiceConfigError):
+            return 'The speech service is not ready. Try again shortly or contact support.'
+        if isinstance(error, (VoiceError, ServiceError, TranslationError, WindowsVoiceUnavailable)):
             return str(error)
         message = str(error)
         if message.startswith("Expected one AirPods"):
@@ -593,7 +822,7 @@ class CustomerBoard(Board):
             return "A Windows audio cable is missing. See Help for audio setup."
         if message.startswith("Another translator is running"):
             return "Stop translation in the other Pilingual window first."
-        return "Couldn’t start translation. Run Check audio or open Help."
+        return CUSTOMER_AUDIO_ERROR
 
     def state(self, selected, *, full=False):
         with self.lock:
@@ -605,6 +834,15 @@ class CustomerBoard(Board):
                              if key in CUSTOMER_SETTINGS}
         value["recent"] = [public_session(session) for session in value["recent"]]
         value["report"] = customer_report(value["report"])
+        value['local_realtime'] = self.local_realtime
+        from realtime_translation import TARGETS
+        live_targets = TARGETS if self.local_realtime else {'en', 'zh', 'de', 'ja', 'pt', 'ru'}
+        value['realtime_languages'] = [code for code, language in LANGUAGES.items() if language.model_code in live_targets]
+        if self.local_realtime:
+            value['defaults']['engine'] = 'realtime'
+            value['voices'] = self.customer_voices.list()
+        with self.lock:
+            value["models_downloading"] = self.downloads.active is not None
         return value
 
     def clear_history(self):
@@ -614,6 +852,17 @@ class CustomerBoard(Board):
             self.store.clear_history()
 
     def preview(self, body):
+        with self.lock:
+            if self.downloads.active is not None or self.current is not None or self.previewing:
+                raise Conflict("Finish the current call, download or voice preview first.")
+            self.previewing = True
+        try:
+            return self.preview_audio(body)
+        finally:
+            with self.lock:
+                self.previewing = False
+
+    def preview_audio(self, body):
         language = body.get("language")
         voice_id = body.get("voiceId")
         if not isinstance(language, str) or language not in LANGUAGES or not valid_clone_id(voice_id):
@@ -624,8 +873,11 @@ class CustomerBoard(Board):
         if voice_id == "offline":
             from airpods_translate import load_voice, prepare_voice, synthesize
             pcm, rate = synthesize(line, load_voice(prepare_voice(language, prefer_cached=True)))
+        elif self.local_realtime:
+            pcm, rate = self.customer_voices.preview(voice_id, language, line)
         else:
-            pcm = b"".join(self.service.stream(line, language, voice_id, uuid4().hex, Event()))
+            options = {'preview': True} if body.get('engine') == 'realtime' else {}
+            pcm = b"".join(self.service.stream(line, language, voice_id, uuid4().hex, Event(), **options))
             rate = PCM_RATE
         output = io.BytesIO()
         with wave.open(output, "wb") as wav:
@@ -715,9 +967,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if customer and url.path == "/api/account":
             try:
-                self.json(HTTPStatus.OK, board.service.account())
+                self.json(HTTPStatus.OK, None if board.local_realtime else board.service.account())
             except ServiceError as error:
                 self.json(error.status, {"error": str(error), "code": error.code})
+            return
+        if customer and url.path == "/api/models":
+            self.json(HTTPStatus.OK, board.downloads.snapshot())
             return
         if customer and url.path == "/api/desktop/pending":
             self.json(HTTPStatus.OK, board.service.pending_sign_in())
@@ -801,6 +1056,9 @@ class Handler(BaseHTTPRequestHandler):
             self.json(error.status, {"error": str(error), "code": error.code})
         except VoiceError as error:
             self.json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
+        except (VoiceConfigError, WindowsVoiceUnavailable) as error:
+            message = board.error_message(error) if customer else str(error)
+            self.json(HTTPStatus.BAD_REQUEST, {"error": message, 'code': 'voice_setup_required'})
         except ValueError as error:
             self.json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         except (OSError, KeyError, TypeError):
@@ -831,9 +1089,25 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/audio/settings":
             webbrowser.open("ms-settings:sound")
             value = {}
+        elif path == "/api/models/download":
+            board.download_model(body.get("id"))
+            value = {}
+        elif path == "/api/models/cancel":
+            with board.lock:
+                board.downloads.cancel()
+            value = {}
         elif path == "/api/preview":
             self.reply(HTTPStatus.OK, board.preview(body), "audio/wav")
             return
+        elif board.local_realtime and path in {'/api/voices', '/api/voices/refresh', '/api/voices/delete'}:
+            with board.account_lock:
+                with board.lock:
+                    if board.current is not None or board.previewing:
+                        raise Conflict('Stop translation or voice preview before changing your saved voices.')
+                operation = {'/api/voices': board.customer_voices.create,
+                             '/api/voices/refresh': lambda body: board.customer_voices.refresh(body.get('id')),
+                             '/api/voices/delete': lambda body: board.customer_voices.delete(body.get('id'))}[path]
+                value = operation(body)
         elif path in {"/api/voices", "/api/voices/refresh", "/api/voices/delete", "/api/devices/revoke",
                       "/api/devices/code", "/api/billing"}:
             value = service.request("/v1" + path.removeprefix("/api"), body)
@@ -870,8 +1144,11 @@ def main():
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--data-dir", type=Path, default=DATA)
     parser.add_argument("--customer", action="store_true")
+    parser.add_argument('--local-realtime', action='store_true', help='Use local provider credentials in the call screen.')
     parser.add_argument("--service-url", default=os.getenv("PILINGUAL_SERVICE_URL", ""))
     args = parser.parse_args()
+    if args.local_realtime and getattr(sys, 'frozen', False):
+        parser.error('Local provider testing is available from the source app only.')
     port = args.port if args.port is not None else (8766 if args.customer else 8765)
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -893,7 +1170,8 @@ def main():
     with server:
         if args.customer:
             service = CustomerService(args.service_url, WindowsVault(args.data_dir / "activation.bin"))
-            server.board = CustomerBoard(CustomerStore(args.data_dir / "customer-board.sqlite3"), service)
+            server.board = CustomerBoard(CustomerStore(args.data_dir / "customer-board.sqlite3"), service,
+                                         local_realtime=args.local_realtime)
         else:
             server.board = Board(Store(args.data_dir / "control-board.sqlite3"))
         url = f"http://127.0.0.1:{server.server_port}"

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "regions": ["iad1"],
+  "fluid": true,
+  "functions": {
+    "app.py": { "maxDuration": 300 }
+  }
+}

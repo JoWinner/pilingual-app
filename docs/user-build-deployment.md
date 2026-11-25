@@ -46,6 +46,8 @@ The audio drivers have their own setup wizards and business-use licenses. The ap
 
 The portable ZIP builder in `scripts/build_customer.py` remains available for development use.
 
+To ship the English ↔ Mandarin starter models, pass `--starter-models .models` to `scripts/build_installer.py` with a prepared model cache. This bundles Whisper Base, Silero VAD, both Argos translation directions, and their notices. The app uses these files directly from the installation. Additional languages and offline voices use the per-user download cache.
+
 ## Complimentary owner testing
 
 Deployment operators can run the internal `ownerTestAccess:grant` action when the owner requests a free test pass. It verifies the configured owner's primary Clerk email, creates one dedicated Pilingual Owner Test company, and grants 30 days of license and managed voice access with three PC slots and the standard allowance. It records an audit entry and creates no Stripe subscription, invoice or affiliate commission. Retries return the same grant without extending it. The grant is restricted to `ADMIN_OWNER_SUBJECT`; it has no public endpoint.

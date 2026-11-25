@@ -2,8 +2,9 @@
 import tempfile
 import unittest
 import zipfile
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import patch
 
 from control_board import Store, validate_settings
@@ -12,6 +13,28 @@ from voice_providers import load_cloud_voice
 
 
 class LanguageTests(unittest.TestCase):
+    def test_truncated_download_does_not_become_a_cached_model(self):
+        from airpods_translate import download
+
+        class TruncatedModel(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "10")
+                self.end_headers()
+                self.wfile.write(b"short")
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), TruncatedModel) as server:
+            worker = Thread(target=server.handle_request, daemon=True)
+            worker.start()
+            model = Path(directory) / "model.bin"
+            with self.assertRaises(OSError):
+                download(f"http://127.0.0.1:{server.server_port}/model.bin", model)
+            self.assertFalse(model.exists())
+            worker.join(1)
+
     def test_all_new_choices_work_in_either_direction(self):
         for code in ("de", "pt", "de-at", "de-ch", "ja", "ar", "ru"):
             with self.subTest(code=code):
@@ -54,7 +77,7 @@ class LanguageTests(unittest.TestCase):
     def test_prepares_older_argos_archive_with_unversioned_directory(self):
         import airpods_translate as speech
 
-        def download(url, destination):
+        def download(url, destination, **_):
             self.assertTrue(url.endswith("translate-en_ja-1_1.argosmodel"))
             with zipfile.ZipFile(destination, "w") as archive:
                 archive.writestr("en_ja/metadata.json", "{}")

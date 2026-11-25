@@ -10,7 +10,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "Open-Pilingual-Customer.pyw", "control_board.py", "customer_service.py", "voice_providers.py",
-    "airpods_bench.py", "airpods_call.py", "airpods_translate.py", "languages.py", "requirements.txt",
+    "airpods_bench.py", "airpods_call.py", "airpods_translate.py", "languages.py", "windows_voice.py",
+    "requirements-customer.txt",
+    "call_audio.py", "realtime_translation.py", "realtime_call.py", "realtime_client.py", "fish_realtime.py",
+    "app_realtime.py", "eleven_realtime.py",
+    "customer_voices.py",
+    "model_downloads.py",
     "board/customer.html", "board/customer.js", "board/customer.css", "board/board.css",
     "board/pilingual-logo.png", "board/earbuds.png", "CUSTOMER-SETUP.md",
 )
@@ -50,7 +55,8 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(args.output, "w", compression=ZIP_DEFLATED) as release:
         for name in FILES:
-            release.write(ROOT / name, f"Pilingual/{name}")
+            archive_name = "requirements.txt" if name == "requirements-customer.txt" else name
+            release.write(ROOT / name, f"Pilingual/{archive_name}")
         release.writestr("Pilingual/customer-config.json", json.dumps({"serviceUrl": args.service_url.rstrip("/")}))
         release.writestr("Pilingual/Install Pilingual.cmd", SETUP.replace("\n", "\r\n"))
         release.writestr("Pilingual/Open Pilingual.cmd", START.replace("\n", "\r\n"))

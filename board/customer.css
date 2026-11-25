@@ -2,6 +2,78 @@
   padding-block: 22px 32px;
 }
 
+.customer {
+  --close-red: #b42332;
+  --close-red-hover: #941c29;
+}
+
+.customer .close-app {
+  justify-self: end;
+  min-height: 50px;
+  padding: 14px 20px;
+  background: var(--close-red);
+  color: #fff;
+  font-size: 16px;
+}
+
+.customer .close-app:hover:enabled {
+  background: var(--close-red-hover);
+}
+
+.control-icon {
+  width: 19px;
+  height: 19px;
+  flex: 0 0 auto;
+}
+
+.customer-dialog.models-dialog {
+  width: min(100% - 28px, 720px);
+}
+
+.models-dialog .customer-heading {
+  position: sticky;
+  top: -22px;
+  padding-block: 10px;
+  background: var(--surface);
+  z-index: 1;
+  margin: 0;
+}
+
+.model-group {
+  margin-top: 20px;
+}
+
+.model-group h3 {
+  margin-bottom: 10px;
+  font-size: 18px;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin-block: 6px;
+  background: var(--sand);
+  border-radius: 8px;
+}
+
+.model-row p {
+  margin: 4px 0 0;
+}
+
+.model-row button {
+  flex-shrink: 0;
+}
+
+.model-row progress {
+  display: block;
+  width: min(240px, 100%);
+  margin-top: 8px;
+  accent-color: var(--accent);
+}
+
 .customer h1 {
   font-size: clamp(25px, 4vw, 32px);
   line-height: 1.1;

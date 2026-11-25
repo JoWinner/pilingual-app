@@ -40,6 +40,122 @@ let signInPending = false;
 let claimBusy = false;
 let balanceBlocked = '';
 let lastVoiceIssue;
+let modelState;
+let modelsPending = false;
+let modelActionPending = false;
+
+function addControlIcon(target, path) {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('fill', 'none');
+  icon.setAttribute('stroke', 'currentColor');
+  icon.setAttribute('stroke-width', '2');
+  icon.setAttribute('stroke-linecap', 'round');
+  icon.setAttribute('stroke-linejoin', 'round');
+  icon.setAttribute('aria-hidden', 'true');
+  icon.classList.add('control-icon');
+  const shape = document.createElementNS(icon.namespaceURI, 'path');
+  shape.setAttribute('d', path);
+  icon.append(shape);
+  target.prepend(icon);
+}
+
+const downloadIcon = 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5';
+for (const id of ['open-models', 'open-models-help']) addControlIcon(byId(id), downloadIcon);
+addControlIcon(byId('quit'), 'M12 2v10M6 5a9 9 0 1 0 12 0');
+addControlIcon(byId('check'), 'm9 12 2 2 4-4M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z');
+addControlIcon(byId('start'), 'm8 4 12 8-12 8z');
+
+function renderModels() {
+  if (!modelState) return;
+  const list = byId('models-list');
+  const focused = document.activeElement?.dataset.modelId;
+  list.replaceChildren();
+  for (const group of ['Essentials', 'Translation', 'Offline voices']) {
+    const section = node('section', null, 'model-group');
+    section.append(node('h3', group));
+    for (const model of modelState.models.filter(item => item.group === group)) {
+      const job = modelState.download?.id === model.id ? modelState.download : null;
+      const downloading = job?.status === 'downloading';
+      const available = model.status === 'downloaded';
+      const row = node('div', null, 'model-row');
+      const detail = node('div');
+      detail.append(node('strong', model.name));
+      const windowsVoice = model.managedBy === 'windows';
+      let status = windowsVoice ? (available ? 'Installed in Windows' : 'Add a voice in Windows') :
+        available ? (model.included ? 'Included with Pilingual' : 'Downloaded') : 'Not downloaded';
+      if (downloading) {
+        status = job.total ? 'Downloading · ' + Math.floor((job.received || 0) * 100 / job.total) + '%' :
+          'Downloading' + (job.received ? ' · ' + (job.received / 1048576).toFixed(1) + ' MB' : '…');
+      } else if (job?.status === 'failed') status = job.message;
+      else if (job?.status === 'cancelled' && !available) status = 'Cancelled. You can download it again.';
+      detail.append(node('p', status, 'small'));
+      if (downloading) {
+        const progress = document.createElement('progress');
+        progress.setAttribute('aria-label', model.name + ' download');
+        if (job.total) { progress.max = job.total; progress.value = job.received || 0; }
+        detail.append(progress);
+      }
+      row.append(detail);
+      if (!available) {
+        const action = node('button', windowsVoice ? 'Open speech settings' :
+          downloading ? 'Cancel' : job?.status === 'failed' ? 'Retry' : 'Download', 'secondary');
+        action.type = 'button';
+        action.dataset.modelId = model.id;
+        action.setAttribute('aria-label', windowsVoice ? 'Open speech settings for ' + model.name :
+          (downloading ? 'Cancel ' : 'Download ') + model.name);
+        action.disabled = modelActionPending || Boolean(state?.active) ||
+          (modelState.busy && !downloading);
+        action.addEventListener('click', () => modelAction(downloading ? 'cancel' : 'download', model.id));
+        row.append(action);
+      }
+      section.append(row);
+    }
+    list.append(section);
+  }
+  const restore = [...list.querySelectorAll('button')].find(button => button.dataset.modelId === focused);
+  if (restore && !restore.disabled) restore.focus({preventScroll: true});
+}
+
+async function refreshModels() {
+  if (modelsPending || closed || !byId('models-dialog').open) return;
+  modelsPending = true;
+  try {
+    modelState = await request('models');
+    renderModels();
+    message('models-message', state?.active ? 'Stop translation to download models.' :
+      modelState.busy ? 'Keep Pilingual open while the download finishes. You can close this dialog.' : '');
+    renderCall();
+  } catch {
+    message('models-message', 'Couldn’t load downloads. Close this dialog and try again.');
+  } finally {
+    modelsPending = false;
+  }
+}
+
+async function modelAction(action, id) {
+  if (modelActionPending) return;
+  modelActionPending = true;
+  renderModels();
+  try {
+    await request('models/' + action, {id});
+    await refreshModels();
+  } catch {
+    message('models-message', 'Couldn’t update this download. Stop translation and try again.');
+  } finally {
+    modelActionPending = false;
+    renderModels();
+  }
+}
+
+for (const id of ['open-models', 'open-models-help']) {
+  byId(id).addEventListener('click', () => {
+    byId('models-dialog').showModal();
+    message('models-message', 'Checking downloaded files…');
+    refreshModels();
+  });
+}
+setInterval(refreshModels, 1000);
 
 const errorMessages = {
   activation_limit: 'Your company has used all its PC activations. Ask your administrator to free a spot.',
@@ -118,14 +234,35 @@ function licenseStatus() {
 }
 
 function canCall() {
-  return licenseStatus() === 'active';
+  return Boolean(state?.local_realtime) || licenseStatus() === 'active';
+}
+
+function realtimeSelected() {
+  return Boolean(state?.local_realtime ||
+    (account?.realtime?.relayUrl && getPreference('engine', 'realtime') === 'realtime'));
+}
+
+function onlineVoiceAvailable() {
+  return realtimeSelected() ? Boolean(state?.local_realtime || account?.realtime?.remainingMs > 0) : managedAvailable();
+}
+
+function savedVoices() {
+  return state?.local_realtime ? state.voices || [] : account?.voices || [];
 }
 
 function managedAvailable() {
+  if (state?.local_realtime) return true;
   return account?.voiceActive && account.remainingBytes > 0 && !balanceBlocked;
 }
 
 function usageLabel() {
+  if (state?.local_realtime) return 'Live call translation';
+  if (account?.realtime) {
+    if (!account.realtime.relayUrl) return 'Live translation is temporarily unavailable.';
+    const minutes = Math.floor(account.realtime.remainingMs / 60000);
+    if (minutes > 0) return minutes + (minutes === 1 ? ' shared live minute left' : ' shared live minutes left');
+    return account.realtime.remainingMs > 0 ? 'Less than one shared live minute left' : 'Monthly live minutes used';
+  }
   if (!account?.voiceActive) return 'Managed voice is unavailable';
   const minutes = Math.round(Math.min(1, Math.max(0, account.remainingBytes / allowanceBytes)) * allowanceMinutes);
   if (account.remainingBytes <= 0 || balanceBlocked === 'voice_limit_reached') return 'Monthly voice allowance used';
@@ -166,7 +303,8 @@ function renderView() {
 }
 
 function renderLanguages() {
-  const available = state?.languages || [];
+  const available = (state?.languages || []).filter(item =>
+    !realtimeSelected() || state.realtime_languages?.includes(item.code));
   const key = available.map(({code}) => code).join(':');
   if (key === choiceKey) return;
   choiceKey = key;
@@ -181,17 +319,22 @@ function renderLanguages() {
 }
 
 function renderVoiceOptions() {
-  const ready = (account?.voices || []).filter(voice => voice.status === 'ready');
+  const voices = savedVoices();
+  const ready = voices.filter(voice => voice.status === 'ready');
+  const live = realtimeSelected();
+  const offlineOnly = account?.realtime && !live && !account.voiceActive;
   const names = [
-    ['offline', 'Offline voice'],
-    ['standard', 'Standard voice'],
-    ...ready.map(voice => [voice.id, voice.name]),
+    ...(!live ? [['offline', 'Offline voice']] : []),
+    ...(!offlineOnly ? [['standard', 'Standard voice'],
+      ...ready.map(voice => [voice.id, 'Your voice · ' + voice.name]),
+      ...(!ready.length ? [['add_recording', 'Your voice · Add a recording']] : [])] : []),
   ];
   const select = settings.customerVoice;
-  const preferred = getPreference('voice', 'offline');
+  const fallback = live ? 'standard' : 'offline';
+  const preferred = getPreference('voice', fallback);
   const options = names.map(([id, name]) => {
     const option = new Option(name, id);
-    option.disabled = id !== 'offline' && !managedAvailable();
+    option.disabled = id === 'add_recording' || (id !== 'offline' && !onlineVoiceAvailable());
     return option;
   });
   const key = JSON.stringify(options.map(option => [option.value, option.text, option.disabled]));
@@ -200,43 +343,60 @@ function renderVoiceOptions() {
     select.dataset.key = key;
     select.value = preferred;
     // Keep the selected online voice visible when its allowance runs out.
-    if (!select.selectedOptions.length) select.value = 'offline';
+    if (!select.selectedOptions.length || select.value === 'add_recording') select.value = fallback;
   }
   let description = 'Offline voice uses speech on this PC. The WhatsApp call still needs internet.';
   if (select.value !== 'offline') {
     description = 'Online voice sends translated text to the speech service. Voice previews use the shared allowance.';
     if (select.value !== 'standard') description += ' You’ll hear the standard voice for incoming translation.';
   }
+  if (live) {
+    description = select.value === 'standard' ? 'Standard voice speaks your translated words to the caller.' :
+      'Your cloned voice speaks your translated words to the caller. You hear incoming translation in Standard voice.';
+    if (select.value === 'standard' && !state?.local_realtime) description += ' Preview is available for saved voices.';
+  }
+  settings.engine.value = live ? 'realtime' : 'offline';
+  byId('translation-engine').hidden = state?.local_realtime || !account?.realtime?.relayUrl;
+  byId('live-consent-label').hidden = !live || Boolean(state?.local_realtime);
+  message('runtime-description', state?.local_realtime ? 'Both sides of the call are processed online for live translation.' :
+    'Live translation sends both sides of the call to OpenAI. Switch to offline translation to type replies.');
+  byId('runtime-description').hidden = !live;
   message('voice-description', description);
   message('call-usage', usageLabel());
-  byId('switch-offline').hidden = select.value === 'offline' || managedAvailable();
-  byId('open-voices').hidden = !account;
-  byId('open-voices').textContent = (account?.voices || []).length ? 'Manage my voice' : 'Add my voice';
+  byId('switch-offline').hidden = state?.local_realtime || select.value === 'offline' || onlineVoiceAvailable();
+  byId('open-voices').hidden = !account && !state?.local_realtime;
+  byId('open-voices').textContent = voices.length ? 'Manage my voice' : 'Add my voice';
 }
 
 function renderCall() {
   const active = state?.active;
   const listening = active?.status === 'listening';
-  const stoppable = active && active.status !== 'checking';
-  const ready = freshState && canCall() && !closed && !sessionBusy && !active;
+  const stoppable = Boolean(active);
+  const ready = freshState && canCall() && !closed && !sessionBusy && !active && !state?.models_downloading;
   const typing = listening && active.input_mode === 'keyboard';
-  const canPreview = ready && !preview && (settings.customerVoice.value === 'offline' || managedAvailable());
+  const live = realtimeSelected();
+  const managedLive = live && !state?.local_realtime;
+  const currentVoice = settings.customerVoice.value;
+  const canPreview = ready && !preview && (currentVoice === 'offline' ||
+    (managedLive ? savedVoices().some(voice => voice.id === currentVoice && voice.status === 'ready') : onlineVoiceAvailable()));
   const statuses = {starting: 'Getting ready', checking: 'Checking audio', listening: 'Translating', stopping: 'Stopping'};
 
   message('call-status', closed ? 'Closed' : !freshState ? 'Disconnected' : statuses[active?.status] || 'Ready');
   byId('call-status').dataset.tone = listening ? 'live' : '';
   byId('call-fields').disabled = !ready;
   byId('start').hidden = Boolean(active);
-  byId('start').disabled = !ready || (settings.customerVoice.value !== 'offline' && !managedAvailable());
+  byId('live-consent').disabled = !ready;
+  byId('start').disabled = !ready || (currentVoice !== 'offline' && !onlineVoiceAvailable()) ||
+    (managedLive && !byId('live-consent').checked);
   byId('stop').hidden = !stoppable;
   byId('stop').disabled = !freshState || sessionBusy || !stoppable || active?.status === 'stopping';
   byId('check').disabled = !ready;
-  byId('quit').disabled = sessionBusy || Boolean(active) || closed;
+  byId('quit').disabled = sessionBusy || Boolean(active) || Boolean(state?.models_downloading) || closed;
   byId('preview').hidden = Boolean(preview);
-  byId('preview').disabled = !canPreview;
+  byId('preview').disabled = !canPreview || Boolean(state?.models_downloading);
   byId('stop-preview').hidden = !preview;
   byId('open-voices').disabled = !ready;
-  byId('composer').hidden = !listening || Boolean(history.value);
+  byId('composer').hidden = !listening || Boolean(history.value) || active.engine === 'realtime';
   byId('keyboard-pane').hidden = !typing;
   byId('input-mode').textContent = typing ? 'Resume microphone' : 'Type a reply';
   byId('input-mode').disabled = !freshState || sessionBusy;
@@ -323,12 +483,13 @@ function sessionFeedback() {
   const failed = !history.value && record?.status === 'failed' && !active && !warning;
   const transcriptStatus = !freshState ? 'Reopen Pilingual if the connection does not return.' :
     (recentWarning && errorMessages[warning.code]) ||
-    (active?.status === 'starting' ? 'Getting audio and languages ready…' :
+    (active?.status === 'starting' ? active.message || 'Opening Windows audio…' :
       active?.status === 'checking' ? 'Checking the audio devices…' :
       active?.status === 'listening' && active.input_mode === 'keyboard' ? 'Your microphone is paused while you type.' :
       record?.task === 'check' && record.status === 'passed' ? 'Audio is ready for calls.' :
       failed ? failure?.message || 'Pilingual couldn’t open this session. Check your audio setup in Help.' : '');
-  message('call-message', localNotice || transcriptStatus);
+  message('call-message', localNotice || (state?.models_downloading ?
+    'A model is downloading. Open Manage downloads to check progress or cancel.' : transcriptStatus));
   const reportLink = byId('export');
   reportLink.hidden = !record?.id;
   if (record?.id) reportLink.href = '/api/report?session=' + encodeURIComponent(record.id);
@@ -361,18 +522,19 @@ function renderDevices() {
 }
 
 function renderVoiceLists() {
-  const voices = account?.voices || [];
+  const voices = savedVoices();
   const key = JSON.stringify([voices, accountBusy]);
   if (key === voiceKey) return;
   voiceKey = key;
-  const statuses = {ready: 'Ready to use', processing: 'Creating voice', failed: 'Couldn’t create voice'};
+  const statuses = {ready: 'Ready to use', processing: 'Creating voice', verification: 'Checking recording',
+    failed: 'Couldn’t create voice', unavailable: 'Voice unavailable'};
   for (const list of [byId('saved-voices'), byId('dialog-voices')]) {
     list.replaceChildren(...voices.map(voice => {
       const row = node('li');
       const label = node('div');
       label.append(node('strong', voice.name), node('p', statuses[voice.status] || 'Status unavailable', 'small'));
       const actions = node('div', null, 'customer-actions');
-      if (voice.status === 'processing') {
+      if (voice.status === 'processing' || voice.status === 'verification') {
         actions.append(button('Check status', () => editVoice('refresh', voice), voice.name));
       }
       actions.append(button('Remove', () => editVoice('delete', voice), voice.name));
@@ -388,7 +550,7 @@ function renderAccount() {
   const status = licenseStatus();
   const expired = status === 'expired';
   const revoked = status === 'revoked';
-  const blocked = !account?.voiceActive || !canCall();
+  const blocked = !state?.local_realtime && (!(account?.voiceActive || account?.realtime) || !canCall());
   message('activation-details', expired ? errorMessages.license_expired :
     revoked ? errorMessages.device_revoked :
       'Sign in using your browser to connect this PC to your company. If your company hasn’t purchased a license yet, you can buy one there.');
@@ -405,14 +567,16 @@ function renderAccount() {
     'Your recording is sent to the voice service to create a voice for translated replies.');
   message('company-name', account?.companyName || 'Company');
   message('account-usage', usageLabel());
-  const reset = dateLabel(account?.resetAt);
+  const reset = dateLabel(account?.realtime?.resetAt || account?.resetAt);
   message('reset-at', reset ? 'Resets ' + reset : '—');
   const amount = account?.initialAmountCents;
   byId('initial-payment').parentElement.hidden = !Number.isInteger(amount);
   message('initial-payment', Number.isInteger(amount) ? amountLabel(amount) : '—');
   const voiceRenewal = dateLabel(account?.voiceRenewsAt);
   let voicePeriod = 'Inactive';
-  if (account?.voiceActive) {
+  if (account?.realtime) {
+    voicePeriod = '$170 USD monthly';
+  } else if (account?.voiceActive) {
     voicePeriod = voiceRenewal ? '$39 USD on ' + voiceRenewal : 'Active';
   }
   message('voice-renewal', voicePeriod);
@@ -447,7 +611,9 @@ async function request(path, body, responseType = 'json') {
   if (!response.ok) {
     const problem = await response.json().catch(() => null);
     const code = problem?.code || (response.status >= 500 ? 'service_unavailable' : 'request_failed');
-    throw new Error(code);
+    const error = new Error(code);
+    if (code === 'voice_setup_required' && typeof problem.error === 'string') error.setupMessage = problem.error;
+    throw error;
   }
   return responseType === 'audio' ? response.arrayBuffer() : response.json();
 }
@@ -531,7 +697,7 @@ async function sessionAction(path, body, fallback, messageId = 'call-message') {
     return true;
   } catch (error) {
     handleAccountChange(error);
-    const reply = errorMessages[error.message] || fallback;
+    const reply = error.setupMessage || errorMessages[error.message] || fallback;
     if (messageId === 'call-message') localNotice = reply;
     else if (messageId === 'board-message') accountNotice = reply;
     else message(messageId, reply);
@@ -558,10 +724,15 @@ async function startTask(task) {
     language: settings.language.value,
     caller_language: settings.caller_language.value,
     customerVoice: settings.customerVoice.value,
+    engine: realtimeSelected() ? 'realtime' : 'offline',
+    realtime_consent: byId('live-consent').checked,
     save_transcripts: byId('save-transcripts').checked,
   }}, task === 'check' ? 'Audio check couldn’t start. See Help for setup.' :
     'Translation couldn’t start. Check your audio setup and try again.');
-  if (started && task === 'start' && !byId('stop').hidden) byId('stop').focus();
+  if (started && task === 'start') {
+    byId('live-consent').checked = false;
+    if (!byId('stop').hidden) byId('stop').focus();
+  }
 }
 
 function stopPreview() {
@@ -586,6 +757,7 @@ async function playPreview() {
     byId('stop-preview').focus();
     const audio = await request('preview', {
       voiceId: settings.customerVoice.value, language: settings.caller_language.value,
+      engine: realtimeSelected() ? 'realtime' : 'offline',
     }, 'audio');
     if (preview !== current) return;
     const sampleBytes = new DataView(audio);
@@ -636,6 +808,7 @@ async function accountAction(path, body, messageId, pending, fallback, onSuccess
     message(messageId, errorMessages[error.message] || fallback);
   } finally {
     accountBusy = false;
+    if (state?.local_realtime) await refreshState(true);
     render();
     refreshAccount();
   }
@@ -670,7 +843,7 @@ async function editVoice(action, voice) {
     status ? 'Checking voice status…' : 'Removing the saved voice…',
     status ? 'Couldn’t check this voice. Try again.' : 'Couldn’t remove this voice. Try again.',
     result => {
-      if (!status && getPreference('voice') === voice.id) setPreference('voice', 'offline');
+      if (!status && getPreference('voice') === voice.id) setPreference('voice', 'standard');
       const voiceStatus = result?.voice?.status || result?.status;
       const replies = {ready: 'Your voice is ready to use.', processing: 'Still creating your voice.', failed: 'Couldn’t create this voice.'};
       message(voiceMessageId(), status ? replies[voiceStatus] || 'Voice status checked.' : 'Saved voice removed.');
@@ -831,7 +1004,7 @@ byId('activation').addEventListener('submit', event => {
 });
 
 byId('call-settings').addEventListener('submit', event => event.preventDefault());
-for (const name of ['language', 'caller_language', 'customerVoice']) {
+for (const name of ['language', 'caller_language', 'customerVoice', 'engine']) {
   settings[name].addEventListener('change', event => {
     stopPreview();
     localNotice = '';
@@ -840,9 +1013,12 @@ for (const name of ['language', 'caller_language', 'customerVoice']) {
   });
 }
 
+byId('live-consent').addEventListener('change', renderCall);
 byId('switch-offline').addEventListener('click', () => {
+  setPreference('engine', 'offline');
+  setPreference('voice', 'offline');
   settings.customerVoice.value = 'offline';
-  settings.customerVoice.dispatchEvent(new Event('change'));
+  render();
   byId('start').focus();
 });
 byId('preview').addEventListener('click', playPreview);
@@ -981,6 +1157,8 @@ voiceForm.addEventListener('submit', async event => {
   await accountAction('voices', {name, filename: sample.name, contentType, audioBase64, consent: fields.consent.checked},
     'voice-message', 'Uploading recording…', 'Couldn’t create a voice. Check the recording and try again.', result => {
       voiceForm.reset();
+      const saved = result?.voice || result;
+      if (saved?.id) setPreference('voice', saved.id);
       const status = result?.voice?.status || result?.status;
       message('voice-message', status === 'ready' ? 'Your voice is ready to use.' :
         status === 'failed' ? 'Couldn’t create this voice.' : 'Your recording was received. Check voice status to see when it’s ready.');

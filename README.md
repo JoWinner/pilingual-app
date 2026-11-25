@@ -2,6 +2,8 @@
 
 ## Customer edition
 
+The experimental realtime Windows path and local benchmark commands are documented in [realtime call development](docs/realtime-development.md).
+
 Use **Open-Pilingual-Customer.pyw** for the activation, call and account screens. The desktop development launch is available without provider credentials, but activation and managed voice need a configured service URL. See [user build deployment](docs/user-build-deployment.md) for Convex, Stripe and packaging. The original launcher below opens the developer control board.
 
 ## Control board
@@ -78,8 +80,31 @@ The example uses Fish Audio `s2.1-pro` and ElevenLabs `eleven_v4`. Change the op
 `model` field to a compatible model available to your account. A cloud provider receives the
 translated text for voice synthesis and streams audio back. Recognition and translation run locally.
 The credentials file is ignored by Git. To run entirely offline, select **Local · Offline**.
-ElevenLabs also accepts `ELEVENLABS_API_KEY` from the environment or a local `.env` file when
-`api_key` is blank in `voice-providers.ini`.
+Keys in `voice-providers.ini` take priority. When a provider's `api_key` is blank or its
+section is missing, Fish Audio accepts `FISH_API_KEY` and ElevenLabs accepts
+`ELEVENLABS_API_KEY` from the environment. ElevenLabs also accepts a local `.env` file
+as a final fallback. Windows environment variables are optional for these voice providers.
+Realtime translation uses `api_key` under `[openai_live_translate]` in the same file,
+with `OPENAI_API_KEY` as an optional environment fallback.
+
+### Realtime in the local app
+
+Open `Open-Pilingual-Customer.pyw` from this checkout. When `voice-providers.ini` is
+present and there is no packaged `customer-config.json`, the call screen opens in local
+testing mode. The call screen keeps customer voice choices: **Standard voice** and
+**Your voice**. Choose your languages, run **Check audio**, then **Start translation**.
+Use **Add my voice** to name and upload a recording with consent. The app creates and
+saves the clone, shows its status, and selects it when ready. **Manage my voice** can
+refresh or remove it, and **Preview voice** plays a sample.
+
+Customers do not select providers or models, or enter voice/reference IDs. The app keeps
+those details internally. Both directions stream through OpenAI; a saved clone supplies
+the caller-facing voice. Provider keys stay in Python, and cloned-voice references stay
+in the local voice library. The realtime path does not load offline recognition or
+translation models. **Stop translation** closes the streaming sessions and audio routes.
+
+For a terminal launch, run `.\.venv\Scripts\python.exe -X utf8 control_board.py --customer --local-realtime`.
+Packaged customer builds retain their activation and managed voice flow.
 
 ## Two-way WhatsApp dubbing (current mode)
 

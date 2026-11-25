@@ -1,0 +1,43 @@
+Pilingual starter speech models
+
+Whisper Base
+OpenAI Whisper Base, converted to CTranslate2 format by SYSTRAN.
+https://github.com/openai/whisper
+https://huggingface.co/Systran/faster-whisper-base/tree/ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66
+Copyright (c) 2022 OpenAI
+
+Silero VAD
+Copyright (c) 2020-present Silero Team
+https://github.com/snakers4/silero-vad
+ONNX copy distributed by sherpa-onnx:
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+
+Whisper Base and Silero VAD are distributed under the MIT License.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+English–Mandarin translation
+Packages translate-en_zh-1_9 and translate-zh_en-1_9 from Argos Open Tech.
+https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel
+https://data.argosopentech.com/argospm/v1/translate-zh_en-1_9.argosmodel
+Derived from OPUS-MT by Jörg Tiedemann and Santhosh Thottingal.
+https://aclanthology.org/2020.eamt-1.61/
+The original OPUS-MT models are licensed under CC BY 4.0.
+https://creativecommons.org/licenses/by/4.0/
+Pilingual bundles the model and tokenizer files and preserves the package notices.

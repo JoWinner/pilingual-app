@@ -23,6 +23,11 @@ PROVIDERS = {
     "fish_audio": ("Fish Audio", "s2.1-pro"),
     "elevenlabs": ("ElevenLabs", "eleven_v4"),
 }
+API_KEY_ENV = {
+    "fish_audio": "FISH_API_KEY",
+    "elevenlabs": "ELEVENLABS_API_KEY",
+    "openai_live_translate": "OPENAI_API_KEY",
+}
 PCM_RATE = 16000
 MAX_CLONE_BYTES = 10 * 1024 * 1024
 CLONE_FORMATS = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}
@@ -130,8 +135,9 @@ class CloudVoice:
             raise VoiceError(f"{self.name} did not finish sending audio. Check the connection.") from None
 
 
-def provider_config(provider, path):
-    name, default_model = PROVIDERS[provider]
+def provider_config(provider, path=CONFIG, *, required=True):
+    environment_key = API_KEY_ENV[provider]
+    name, default_model = PROVIDERS.get(provider, ("OpenAI realtime translation", ""))
     config = ConfigParser(interpolation=None)
     try:
         config.read(path, encoding="utf-8-sig")
@@ -139,11 +145,13 @@ def provider_config(provider, path):
         raise VoiceConfigError(f"Could not read {path.name}. Check its INI format.") from None
     options = config[provider] if config.has_section(provider) else {}
     api_key = options.get("api_key", "")
+    if not api_key:
+        api_key = getenv(environment_key, "").strip()
     if provider == "elevenlabs" and not api_key:
-        api_key = (getenv("ELEVENLABS_API_KEY")
-                   or dotenv_values(path.with_name(".env")).get("ELEVENLABS_API_KEY") or "")
-    if not api_key or not all("!" <= char <= "~" for char in api_key):
-        raise VoiceConfigError(f"Set a valid api_key under [{provider}] in {path.name} to use {name}.")
+        api_key = (dotenv_values(path.with_name(".env")).get(environment_key) or "").strip()
+    if (required and not api_key) or not all("!" <= char <= "~" for char in api_key):
+        raise VoiceConfigError(
+            f"Set a valid api_key under [{provider}] in {path.name}, or set {environment_key}, to use {name}.")
     return options, api_key, default_model
 
 
@@ -194,6 +202,12 @@ def clone_request(provider, method, *, path, voice_id=None, name=None, sample=No
         with Client(timeout=60 if method == "POST" else 8, follow_redirects=False) as transport:
             if method == "POST":
                 response = transport.post(url + suffix, headers=headers, data=data, files={file_field: sample})
+            elif method == 'DELETE':
+                response = transport.delete(url + '/' + voice_id, headers=headers)
+                if response.status_code == 404:
+                    return {}
+                response.raise_for_status()
+                return {}
             else:
                 response = transport.get(url + "/" + voice_id, headers=headers)
                 if response.status_code == 404:

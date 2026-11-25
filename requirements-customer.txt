@@ -1,0 +1,16 @@
+sounddevice==0.5.5
+faster-whisper==1.2.1
+sentencepiece==0.2.3
+sherpa-onnx==2.0.1
+elevenlabs==2.77.0
+websockets==17.4
+msgpack==1.1.2
+httpx==0.28.1
+pywebrtc-audio==0.2.0
+soxr==1.0.0
+python-dotenv==1.2.4
+winrt-runtime==4.2.1; sys_platform == "win32"
+winrt-Windows.Foundation==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Media.SpeechSynthesis==4!10.0.28000.2957; sys_platform == "win32"
+winrt-Windows.Storage.Streams==4!10.0.28000.2957; sys_platform == "win32"

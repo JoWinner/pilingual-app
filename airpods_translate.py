@@ -4,7 +4,6 @@ import argparse
 import io
 import json
 import os
-import shutil
 import sys
 import tempfile
 import wave
@@ -23,15 +22,18 @@ import numpy as np
 import sentencepiece
 import sherpa_onnx
 import sounddevice as sd
-from faster_whisper import WhisperModel, download_model
-from huggingface_hub import snapshot_download
-from piper import PiperVoice, SynthesisConfig
+from faster_whisper import WhisperModel
 
 from airpods_bench import find_endpoint
 from languages import LANGUAGES, translation_steps
+import windows_voice
 
 MODELS = (Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pi-lingual" / "models"
           if getattr(sys, "frozen", False) else Path(__file__).resolve().parent / ".models")
+BUNDLED_MODELS = Path(__file__).resolve().with_name("starter-models")
+WHISPER_FILES = ("config.json", "tokenizer.json", "vocabulary.txt", "model.bin")
+WHISPER_REVISIONS = {"base": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
+                     "small": "536b0662742c02347bc0e980a01041f333bce120"}
 MANDARIN_VOICE = "vits-zh-aishell3"
 MANDARIN_MODEL = "vits-aishell3.int8.onnx"
 MANDARIN_RULES = ("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
@@ -49,49 +51,88 @@ PIPER_VOICES = {
 }
 
 
-def download(url, destination):
-    if destination.is_file():
+def download(url, destination, *, progress=None):
+    if destination.is_file() and destination.stat().st_size:
         return
     print(f"Downloading {destination.name}…", flush=True)
     partial = destination.with_suffix(destination.suffix + ".part")
-    with urlopen(url, timeout=60) as response, partial.open("wb") as output:
-        shutil.copyfileobj(response, output)
-    partial.replace(destination)
+    try:
+        with urlopen(url, timeout=45) as response, partial.open("wb") as output:
+            length = response.headers.get("Content-Length", "")
+            total = int(length) if length.isdecimal() else None
+            transferred = 0
+            last_update = 0
+            while chunk := response.read1(256 * 1024):
+                output.write(chunk)
+                transferred += len(chunk)
+                now = perf_counter()
+                if progress and now - last_update >= 1:
+                    progress(transferred, total)
+                    last_update = now
+            if not transferred or (total is not None and transferred != total):
+                raise OSError(f"Incomplete model download: {destination.name}")
+        partial.replace(destination)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
-def prepare_recognizer(model="base"):
-    MODELS.mkdir(parents=True, exist_ok=True)
+def prepare_recognizer(model="base", *, progress=None):
+    bundled = BUNDLED_MODELS / f"whisper-{model}"
     whisper = MODELS / f"whisper-{model}"
-    if not all((whisper / name).is_file() for name in ("model.bin", "tokenizer.json", "config.json")):
-        print(f"Downloading multilingual Whisper {model}…", flush=True)
-        download_model(model, output_dir=str(whisper))
+    if all((bundled / name).is_file() for name in WHISPER_FILES):
+        return bundled
+    whisper.mkdir(parents=True, exist_ok=True)
+    revision = WHISPER_REVISIONS[model]
+    root = f"https://huggingface.co/Systran/faster-whisper-{model}/resolve/{revision}"
+    for name in WHISPER_FILES:
+        download(f"{root}/{name}?download=true", whisper / name, progress=progress)
     return whisper
 
 
-def prepare_vad():
-    MODELS.mkdir(parents=True, exist_ok=True)
-    download(f"{SHERPA_RELEASES}/asr-models/silero_vad.onnx", MODELS / "silero_vad.onnx")
+def vad_path():
+    bundled = BUNDLED_MODELS / "silero_vad.onnx"
+    return bundled if bundled.is_file() else MODELS / bundled.name
 
 
-def prepare_translation(source, target):
+def prepare_vad(*, progress=None):
+    model = vad_path()
+    if not model.is_file():
+        MODELS.mkdir(parents=True, exist_ok=True)
+        download(f"{SHERPA_RELEASES}/asr-models/{model.name}", model, progress=progress)
+
+
+def prepare_translation(source, target, *, progress=None):
     version = ARGOS_VERSIONS[target if source == "en" else source]
     direction = f"{source}_{target}"
     package = f"translate-{direction}-{version}"
+    bundled = BUNDLED_MODELS / package
+    if (bundled / "model/model.bin").is_file():
+        return bundled
     translation = MODELS / package
     if not translation.is_dir():
         MODELS.mkdir(parents=True, exist_ok=True)
+        archive = MODELS / f"{package}.argosmodel"
+        download(f"https://data.argosopentech.com/argospm/v1/{archive.name}", archive,
+                 progress=progress)
         with tempfile.TemporaryDirectory(dir=MODELS) as directory:
             temporary = Path(directory)
-            archive = temporary / f"{package}.argosmodel"
-            download(f"https://data.argosopentech.com/argospm/v1/{archive.name}", archive)
-            with zipfile.ZipFile(archive) as model_zip:
-                model_zip.extractall(temporary)
-            archive_root = direction if version in ("1_0", "1_1") else package
-            (temporary / archive_root).replace(translation)
+            try:
+                with zipfile.ZipFile(archive) as model_zip:
+                    model_zip.extractall(temporary)
+                archive_root = direction if version in ("1_0", "1_1") else package
+                (temporary / archive_root).replace(translation)
+            finally:
+                archive.unlink(missing_ok=True)
     return translation
 
 
-def prepare_voice(language, *, prefer_cached=False):
+def uses_windows_voices():
+    return getattr(sys, "frozen", False) or Path(__file__).with_name("customer-config.json").is_file()
+
+
+def prepare_voice(language, *, prefer_cached=False, progress=None):
+    if uses_windows_voices():
+        return windows_voice.prepare_windows_voice(language)
     target = LANGUAGES[language].model_code
     MODELS.mkdir(parents=True, exist_ok=True)
     if target == "zh":
@@ -106,16 +147,18 @@ def prepare_voice(language, *, prefer_cached=False):
                       flush=True)
             else:
                 print("Downloading the offline Mandarin voice…", flush=True)
-                snapshot_download("csukuangfj/vits-zh-aishell3", revision="e3e808e",
-                                  allow_patterns=files, local_dir=voice)
+                voice.mkdir(parents=True, exist_ok=True)
+                root = "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808e"
+                for name in files:
+                    download(f"{root}/{name}?download=true", voice / name, progress=progress)
     else:
         if target == "ja" and find_spec("pyopenjtalk") is None:
             raise RuntimeError("Install the updated requirements.txt to use the offline Japanese voice.")
         model_file = PIPER_VOICES[target]
         voice = MODELS / model_file.rsplit("/", 1)[-1]
         url = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/{model_file}"
-        download(url, voice)
-        download(f"{url}.json", voice.with_suffix(".onnx.json"))
+        download(url, voice, progress=progress)
+        download(f"{url}.json", voice.with_suffix(".onnx.json"), progress=progress)
     return voice
 
 
@@ -147,8 +190,9 @@ def translate_text(text, tokenizer, model, prefix):
     return tokenizer.decode(translated).removeprefix(prefix or "").replace("▁", " ").strip()
 
 
-def load_translator(source, target):
-    models = [load_translation(prepare_translation(*pair)) for pair in translation_steps(source, target)]
+def load_translator(source, target, *, progress=None):
+    models = [load_translation(prepare_translation(*pair, progress=progress))
+              for pair in translation_steps(source, target)]
 
     def translate(text):
         for model in models:
@@ -161,7 +205,11 @@ def load_translator(source, target):
 
 
 def load_voice(path):
+    if isinstance(path, windows_voice.WindowsVoice):
+        return path
     if path.is_file():
+        from piper import PiperVoice
+
         return PiperVoice.load(path)
     config = sherpa_onnx.OfflineTtsConfig(
         model=sherpa_onnx.OfflineTtsModelConfig(
@@ -180,6 +228,8 @@ def load_voice(path):
 
 
 def synthesize(text, voice):
+    if isinstance(voice, windows_voice.WindowsVoice):
+        return windows_voice.synthesize_windows(text, voice)
     if isinstance(voice, sherpa_onnx.OfflineTts):
         config = sherpa_onnx.GenerationConfig()
         config.sid = 21
@@ -187,6 +237,8 @@ def synthesize(text, voice):
         audio = voice.generate(text, config)
         samples = np.clip(audio.samples, -1.0, 1.0)
         return (samples * 32767).astype("<i2").tobytes(), audio.sample_rate
+    from piper import SynthesisConfig
+
     audio = io.BytesIO()
     with wave.open(audio, "wb") as output:
         voice.synthesize_wav(text, output, syn_config=SynthesisConfig(length_scale=1.35))
@@ -197,7 +249,7 @@ def synthesize(text, voice):
 
 def make_vad(seconds, pause):
     config = sherpa_onnx.VadModelConfig()
-    config.silero_vad.model = str(MODELS / "silero_vad.onnx")
+    config.silero_vad.model = str(vad_path())
     config.silero_vad.min_speech_duration = 0.18
     config.silero_vad.min_silence_duration = pause
     config.silero_vad.max_speech_duration = seconds

@@ -171,11 +171,11 @@ class CustomerService:
             if agreement != AGREEMENT_VERSION:
                 raise ServiceError("Read and accept the current user agreement to continue.")
             pending = self.credentials.get("desktopSignIn", {})
-            if pending.get("agreementVersion") == agreement and pending.get("url"):
+            if pending.get("agreementVersion") == agreement and pending.get("supportsRealtime") and pending.get("url"):
                 return {"url": pending["url"]}
             installation = self.credentials.get("installationId") or secrets.token_urlsafe(32)
-            if pending.get("agreementVersion") != agreement:
-                pending = {"claimSecret": secrets.token_urlsafe(32), "agreementVersion": agreement}
+            if pending.get("agreementVersion") != agreement or not pending.get("supportsRealtime"):
+                pending = {"claimSecret": secrets.token_urlsafe(32), "agreementVersion": agreement, "supportsRealtime": True}
                 self._save(self.credentials | {"installationId": installation, "desktopSignIn": pending})
             try:
                 result = self.request("/v1/desktop/start", self._device(pending | {"installationId": installation}),
@@ -254,7 +254,7 @@ class CustomerService:
             })
             return self._activated(result) if result and result.get("token") else None
 
-    def stream(self, text, language, voice_id, call_id, stopped):
+    def stream(self, text, language, voice_id, call_id, stopped, *, preview=False):
         if stopped.is_set():
             return
         tail = b""
@@ -262,7 +262,7 @@ class CustomerService:
         try:
             body = {"text": text, "language": language, "voiceId": voice_id,
                     "callId": call_id, "requestId": uuid4().hex}
-            with self._open("/v1/speech", body) as response:
+            with self._open("/v1/speech/preview" if preview else "/v1/speech", body) as response:
                 mime = response.headers.get_content_type()
                 if mime not in ("audio/pcm", "audio/l16", "audio/raw", "application/octet-stream"):
                     raise VoiceError("The online voice returned an unreadable response.")

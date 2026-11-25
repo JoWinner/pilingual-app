@@ -175,6 +175,37 @@ class CloudVoiceTests(unittest.TestCase):
         with patch.dict("os.environ", {"ELEVENLABS_API_KEY": ""}):
             self.assertEqual(load_cloud_voice("elevenlabs", self.config).api_key, "onboard-test")
 
+    def test_ini_keys_take_priority_over_environment_keys(self):
+        with patch.dict("os.environ", {"FISH_API_KEY": "environment-fish",
+                                       "ELEVENLABS_API_KEY": "environment-eleven"}):
+            for provider, expected in (("fish_audio", "fish-test"), ("elevenlabs", "eleven-test")):
+                with self.subTest(provider=provider):
+                    self.assertEqual(load_cloud_voice(provider, self.config).api_key, expected)
+
+    def test_fish_can_use_an_environment_key_when_ini_key_is_blank(self):
+        self.config.write_text("[fish_audio]\napi_key =\nvoice_en = fish-en\nvoice_zh = fish-zh\n",
+                               encoding="utf-8")
+        with patch.dict("os.environ", {"FISH_API_KEY": " environment-fish "}):
+            self.assertEqual(load_cloud_voice("fish_audio", self.config).api_key, "environment-fish")
+
+    def test_optional_provider_key_can_be_absent_but_not_invalid(self):
+        self.config.write_text("[fish_audio]\n", encoding="utf-8")
+        with patch.dict("os.environ", {"FISH_API_KEY": ""}):
+            self.assertEqual(voice_providers.provider_config("fish_audio", self.config, required=False)[1], "")
+            self.config.write_text("[fish_audio]\napi_key = invalid key\n", encoding="utf-8")
+            with self.assertRaises(voice_providers.VoiceConfigError):
+                voice_providers.provider_config("fish_audio", self.config, required=False)
+
+    def test_openai_environment_fallback_works_without_an_ini_section(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": " fixture-env-openai "}):
+            self.assertEqual(voice_providers.provider_config("openai_live_translate", self.config)[1],
+                             "fixture-env-openai")
+
+    def test_missing_openai_key_names_the_ini_section(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            with self.assertRaisesRegex(voice_providers.VoiceConfigError, "openai_live_translate.*voice-providers.ini"):
+                voice_providers.provider_config("openai_live_translate", self.config)
+
     def test_board_defaults_old_requests_to_local_and_accepts_both_providers(self):
         self.assertEqual(validate_settings({})["voice_provider"], "local")
         for provider in ("fish_audio", "elevenlabs"):

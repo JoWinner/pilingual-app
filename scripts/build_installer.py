@@ -9,6 +9,7 @@ import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 from xml.etree import ElementTree as ET
@@ -17,6 +18,15 @@ from xml.etree import ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 NS = "http://schemas.microsoft.com/wix/2006/wi"
 POLICIES = ("terms", "usage", "user-agreement", "affiliate-agreement")
+EXCLUDED_VOICE_PACKAGES = {"piper-tts", "pyopenjtalk", "pyopenjtalk-plus"}
+WINDOWS_VOICE_TABLE = Path("_internal/winrt/windows/media/speechsynthesis/_table.pywinrt")
+STARTER_FILES = (
+    "silero_vad.onnx",
+    *(f"whisper-base/{file}" for file in ("config.json", "tokenizer.json", "vocabulary.txt", "model.bin")),
+    *(f"translate-{direction}-1_9/{file}" for direction in ("en_zh", "zh_en")
+      for file in ("metadata.json", "README.md", "sentencepiece.model",
+                   "model/config.json", "model/model.bin", "model/shared_vocabulary.json")),
+)
 
 
 class PolicyText(HTMLParser):
@@ -40,7 +50,21 @@ class PolicyText(HTMLParser):
             self.parts.append(data.strip() + " ")
 
 
-def build_bundle(work, service_url, name):
+def collect_third_party_notices(destination):
+    for package in importlib.metadata.distributions():
+        name = package.metadata["Name"]
+        if name.lower().replace("_", "-") in EXCLUDED_VOICE_PACKAGES:
+            continue
+        for item in package.files or ():
+            if "licenses" in item.parts or item.name.lower().startswith(("license", "copying", "notice")):
+                source = Path(package.locate_file(item))
+                if source.is_file():
+                    target = destination / name / Path(*item.parts[-2:])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+
+
+def build_bundle(work, service_url, name, starter_models=None):
     from PIL import Image
 
     work.mkdir(parents=True, exist_ok=True)
@@ -58,31 +82,33 @@ def build_bundle(work, service_url, name):
         parser = PolicyText()
         parser.feed((ROOT / f"website/legal/{slug}.html").read_text(encoding="utf-8"))
         (notices / f"{slug}.txt").write_text("".join(parser.parts), encoding="utf-8")
-    third_party = notices / "third-party"
-    third_party.mkdir(exist_ok=True)
-    for package in importlib.metadata.distributions():
-        for item in package.files or ():
-            if "licenses" in item.parts or item.name.lower().startswith(("license", "copying", "notice")):
-                source = Path(package.locate_file(item))
-                if source.is_file():
-                    target = third_party / package.metadata["Name"] / Path(*item.parts[-2:])
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
     command = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
         "--name", name, "--paths", str(ROOT), "--icon", str(icon),
         "--distpath", str(work / "bundle"), "--workpath", str(work / "analysis"),
         "--specpath", str(work),
         "--add-data", f"{work / 'customer-config.json'};.",
-        "--add-data", f"{notices};notices",
     ]
+    for slug in POLICIES:
+        command.extend(["--add-data", f"{notices / f'{slug}.txt'};notices"])
     for file in ("customer.html", "customer.js", "customer.css", "board.css", "pilingual-logo.png", "earbuds.png"):
         command.extend(["--add-data", f"{ROOT / 'board' / file};board"])
-    for package in ("ctranslate2", "sherpa_onnx", "piper", "pyopenjtalk", "faster_whisper", "onnxruntime", "_sounddevice_data"):
+    if starter_models is not None:
+        for relative in map(Path, STARTER_FILES):
+            file = starter_models / relative
+            if not file.is_file() or not file.stat().st_size:
+                raise ValueError(f"Starter model file is missing: {file}")
+            command.extend(["--add-data", f"{file};starter-models/{relative.parent.as_posix()}"])
+        command.extend(["--add-data", f"{ROOT / 'docs/starter-model-notices.txt'};notices"])
+    for package in ("ctranslate2", "sherpa_onnx", "faster_whisper",
+                    "onnxruntime", "_sounddevice_data", "soxr", "pywebrtc_audio"):
         command.extend(["--collect-all", package])
-    command.extend(["--exclude-module", "torch", "--exclude-module", "matplotlib", "--exclude-module", "IPython"])
-    command.append(str(ROOT / "scripts/customer_entry.py"))
-    subprocess.run(command, cwd=ROOT, check=True)
+    for package in ("torch", "matplotlib", "IPython", "piper", "pyopenjtalk"):
+        command.extend(["--exclude-module", package])
+    with TemporaryDirectory(dir=work, prefix="licenses-") as licenses:
+        collect_third_party_notices(Path(licenses))
+        command.extend(["--add-data", f"{licenses};notices/third-party", str(ROOT / "scripts/customer_entry.py")])
+        subprocess.run(command, cwd=ROOT, check=True)
     return work / "bundle" / name, icon
 
 
@@ -192,6 +218,7 @@ def main():
     parser.add_argument("--version", default="1.0.0")
     parser.add_argument("--sandbox", action="store_true")
     parser.add_argument("--reuse-bundle", action="store_true")
+    parser.add_argument("--starter-models", type=Path, help="Include the base recognizer and English–Mandarin models from this model cache.")
     args = parser.parse_args()
     url = urlsplit(args.service_url)
     if (sys.platform != "win32" or url.scheme != "https" or not url.hostname
@@ -205,7 +232,10 @@ def main():
         if bundled_config["serviceUrl"] != args.service_url.rstrip("/"):
             parser.error("The existing bundle points to a different service origin.")
     else:
-        bundle, icon = build_bundle(work, args.service_url.rstrip("/"), name)
+        starter_models = args.starter_models.resolve() if args.starter_models else None
+        bundle, icon = build_bundle(work, args.service_url.rstrip("/"), name, starter_models)
+    if not (bundle / WINDOWS_VOICE_TABLE).is_file():
+        parser.error("The bundle is missing the Windows Speech runtime. Install requirements-customer.txt and rebuild.")
     make_msi(bundle, icon, work, args.output.resolve(), args.version, args.sandbox, args.wix_dir.resolve())
 
 

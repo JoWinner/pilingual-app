@@ -5,12 +5,28 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from time import perf_counter
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from control_board import Conflict, CustomerBoard, CustomerStore, Handler, customer_settings, customer_report
 from customer_service import AGREEMENT_VERSION, CustomerService, ServiceError
+
+
+def blocked_audio_worker(events, *_):
+    events.send(("preparing", {"message": "Opening Windows audio."}))
+    Event().wait(5)
+
+
+def wait_for(predicate, seconds):
+    deadline = perf_counter() + seconds
+    delay = Event()
+    while perf_counter() < deadline:
+        if predicate():
+            return True
+        delay.wait(0.025)
+    return False
 
 
 class CustomerBuildTests(unittest.TestCase):
@@ -28,6 +44,43 @@ class CustomerBuildTests(unittest.TestCase):
         self.assertEqual(customer_settings({"customerVoice": "standard"})["customerVoice"], "standard")
         with self.assertRaises(ValueError):
             customer_settings({"model": "small"})
+
+    def test_stop_releases_the_session_when_audio_is_blocked(self):
+        board = CustomerBoard(self.store(), Mock())
+
+        with patch("control_board.customer_audio_worker", blocked_audio_worker):
+            session = board.start(customer_settings({}), "check")
+            try:
+                self.assertTrue(wait_for(lambda: (board.state(None)["active"] or {}).get("message"), 5))
+                board.stop()
+                self.assertTrue(wait_for(lambda: not board.busy(), 2),
+                                "Stop left the session locked behind the audio call")
+                self.assertEqual(board.store.report(session)["session"]["status"], "stopped")
+            finally:
+                self.release_board(board)
+
+    def test_stalled_startup_fails_with_an_actionable_message(self):
+        board = CustomerBoard(self.store(), Mock())
+        with patch("control_board.customer_audio_worker", blocked_audio_worker), \
+                patch("control_board.CALL_STARTUP_TIMEOUT", 0.35):
+            session = board.start(customer_settings({}), "check")
+            try:
+                self.assertTrue(wait_for(lambda: not board.busy(), 3))
+                report = board.state(session)["report"]
+                self.assertEqual(report["session"]["status"], "failed")
+                failure = next(event for event in report["events"] if event["kind"] == "error")
+                self.assertIn("try again", failure["message"])
+            finally:
+                self.release_board(board)
+
+    @staticmethod
+    def release_board(board):
+        if board.busy():
+            try:
+                board.stop()
+            except Conflict:
+                pass
+            wait_for(lambda: not board.busy(), 6)
 
     def test_unsaved_transcript_is_live_only_and_saved_history_can_be_deleted(self):
         store = self.store()

@@ -1,7 +1,9 @@
 """Continuous English/Mandarin WhatsApp dubbing with two isolated virtual cables."""
 
 import argparse
+import asyncio
 import ctypes
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -32,6 +34,18 @@ def ignore_event(kind, **details):
 
 def allow_audio(captured_at):
     return True
+
+
+def model_progress(emit, stopped, area, label):
+    emit('preparing', area=area, message=f'Preparing {label}. First use may download files.')
+
+    def progress(received, total):
+        if stopped.is_set():
+            raise InterruptedError('Model setup cancelled.')
+        amount = f'{received * 100 // total}%' if total else f'{received / 1024**2:.1f} MB'
+        emit('preparing', area=area, message=f'Downloading {label}… {amount}', transient=True)
+
+    return progress
 
 
 @dataclass(frozen=True)
@@ -297,30 +311,40 @@ def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
     print('Loading both language directions...', flush=True)
     stopped = stopped if stopped is not None else Event()
     other = caller_language if caller_language is not None else default_caller(language)
-    whisper = prepare_recognizer(model)
+    speech_progress = model_progress(emit, stopped, 'speech_models', 'speech recognition')
+    whisper = prepare_recognizer(model, progress=speech_progress)
     if stopped.is_set():
         return
-    prepare_vad()
-    outgoing_translation = load_translator(language, other)
-    if stopped.is_set():
-        return
-    incoming_translation = load_translator(other, language)
-    if stopped.is_set():
-        return
+    prepare_vad(progress=speech_progress)
     recognizer = WhisperModel(str(whisper), device='cpu', compute_type='int8',
                               cpu_threads=2, num_workers=2)
+    if stopped.is_set():
+        return
+    def language_progress(source, target):
+        return model_progress(emit, stopped, 'language_models',
+                              f'{LANGUAGES[source].name} to {LANGUAGES[target].name} translation')
+
+    outgoing_translation = load_translator(language, other, progress=language_progress(language, other))
+    if stopped.is_set():
+        return
+    incoming_translation = load_translator(other, language, progress=language_progress(other, language))
+    if stopped.is_set():
+        return
     outgoing_voice = None
     incoming_voice = None
     outgoing_cloud = outgoing_cloud or cloud_voice
     incoming_cloud = incoming_cloud or cloud_voice
     if outgoing_cloud is None:
-        outgoing_voice = load_voice(prepare_voice(other, prefer_cached=True))
+        progress = model_progress(emit, stopped, 'offline_voice', f'the {LANGUAGES[other].name} offline voice')
+        outgoing_voice = load_voice(prepare_voice(other, prefer_cached=True, progress=progress))
         if stopped.is_set():
             return
     if incoming_cloud is None:
-        incoming_voice = load_voice(prepare_voice(language, prefer_cached=True))
+        progress = model_progress(emit, stopped, 'offline_voice', f'the {LANGUAGES[language].name} offline voice')
+        incoming_voice = load_voice(prepare_voice(language, prefer_cached=True, progress=progress))
     if stopped.is_set():
         return
+    emit('preparing', message='Connecting the microphones…')
     denoiser = load_denoiser() if denoise else None
     guard = PlaybackGuard()
     local = SpeechCapture(routes.microphone, seconds, pause, 'To caller', stopped, guard,
@@ -367,11 +391,15 @@ def run_call(routes, seconds=20, pause=0.9, denoise=False, *,
 
 def run_transcription(device, *, language, model, seconds, pause, denoise, stopped, emit,
                       mic_allowed=allow_audio):
-    path = prepare_recognizer(model)
+    progress = model_progress(emit, stopped, 'speech_models', 'speech recognition')
+    path = prepare_recognizer(model, progress=progress)
     if stopped.is_set():
         return
-    prepare_vad()
+    prepare_vad(progress=progress)
     recognizer = WhisperModel(str(path), device='cpu', compute_type='int8', cpu_threads=2)
+    if stopped.is_set():
+        return
+    emit('preparing', message='Connecting the microphone…')
     denoiser = load_denoiser() if denoise else None
     capture = SpeechCapture(device, seconds, pause, 'Microphone', stopped, emit=emit,
                             allowed=mic_allowed)
@@ -436,26 +464,67 @@ def main(argv=None):
     parser.add_argument('--denoise', action='store_true', help='Clean local microphone noise offline.')
     parser.add_argument('--check', action='store_true', help='Check four streams with silence, then exit.')
     parser.add_argument('--prepare', action='store_true', help='Download both model sets, then exit.')
+    parser.add_argument('--language', choices=LANGUAGES, default='en', help='Your speech language.')
+    parser.add_argument('--caller-language', choices=LANGUAGES, help='The remote caller’s language.')
+    parser.add_argument('--realtime', action='store_true',
+                        help='Opt in to streaming call audio to OpenAI for development testing.')
+    parser.add_argument('--fish-reference',
+                        help='Use this approved Fish Audio voice for the outgoing realtime dub.')
+    parser.add_argument('--relay-url', help='Use the authenticated realtime media relay.')
+    parser.add_argument('--voice-id', default='standard', help='Select the voice on the media relay.')
     args = parser.parse_args(argv)
     if not 2 <= args.seconds <= 25 or not 0.3 <= args.pause <= 3:
         parser.error('Use --seconds 2–25 and --pause 0.3–3.')
+    caller_language = args.caller_language or default_caller(args.language)
+    if args.fish_reference and not args.realtime:
+        parser.error('--fish-reference requires --realtime.')
+    if args.relay_url and (not args.realtime or args.fish_reference):
+        parser.error('--relay-url requires --realtime and uses --voice-id for clone selection.')
+    if args.prepare and (args.realtime or args.check):
+        parser.error('--prepare is for offline models and cannot be combined with --realtime or --check.')
+    if args.realtime and not args.check:
+        from realtime_translation import TARGETS
+        targets = LANGUAGES[args.language].model_code, LANGUAGES[caller_language].model_code
+        if any(target not in TARGETS for target in targets):
+            parser.error('Both languages must be supported as realtime translation targets.')
+        key = ''
+        fish_key = ''
+        if not args.relay_url:
+            from voice_providers import VoiceConfigError, provider_config
+            try:
+                _, key, _ = provider_config('openai_live_translate')
+                if args.fish_reference:
+                    _, fish_key, _ = provider_config('fish_audio')
+            except VoiceConfigError as error:
+                parser.error(str(error))
+        token = os.environ.get('PILINGUAL_DEVICE_TOKEN', '').strip() if args.relay_url else ''
+        if args.relay_url and not token:
+            parser.error('Set PILINGUAL_DEVICE_TOKEN when using --relay-url.')
     try:
         with single_session():
             if args.prepare:
-                prepare('zh')
-                prepare('en')
+                prepare(caller_language)
+                prepare(args.language)
                 print('Both model sets ready.')
                 return 0
             routes = select_routes()
             print('Keep these WhatsApp settings for the whole call:\n'
                   '  Microphone: CABLE Output (VB-Audio Virtual Cable)\n'
                   '  Speaker:    Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)\n'
-                  'English microphone -> Chinese dub -> caller\n'
-                  'Chinese caller -> English dub -> AirPods', flush=True)
+                  f'{LANGUAGES[args.language].name} microphone -> {LANGUAGES[caller_language].name} dub -> caller\n'
+                  f'{LANGUAGES[caller_language].name} caller -> {LANGUAGES[args.language].name} dub -> AirPods', flush=True)
             if args.check:
                 check_audio(routes)
+            elif args.relay_url:
+                from realtime_client import run_relay_call
+                asyncio.run(run_relay_call(routes, args.relay_url, token, *targets, voice_id=args.voice_id))
+            elif args.realtime:
+                from realtime_call import run_realtime_call
+                voice = (fish_key, args.fish_reference) if args.fish_reference else None
+                asyncio.run(run_realtime_call(routes, *targets, key, voice_credentials=voice, status=print))
             else:
-                run_call(routes, args.seconds, args.pause, args.denoise)
+                run_call(routes, args.seconds, args.pause, args.denoise,
+                         language=args.language, caller_language=caller_language)
         return 0
     except KeyboardInterrupt:
         print('\nDubbing stopped.')
