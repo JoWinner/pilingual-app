@@ -5,7 +5,9 @@ import { internalAction, internalMutation, internalQuery, type MutationCtx, type
 import { AGREEMENT_VERSION, hashCredential, newCredential } from "./credentials";
 import { failure, success, type ApiError } from "./responses";
 import { cloneStatus, deviceRole } from "./schema";
-import { MAX_CLONES_PER_DEVICE, MONTHLY_VOICE_BYTES, voiceCycle } from "./voicePolicy";
+import {
+  MAX_CLONES_PER_DEVICE, MONTHLY_REALTIME_MS, MONTHLY_VOICE_BYTES, realtimeCycle, realtimeRelayUrl, voiceCycle,
+} from "./voicePolicy";
 
 export const accountValidator = v.object({
   companyName: v.string(),
@@ -15,6 +17,11 @@ export const accountValidator = v.object({
   licenseExpiresAt: v.string(),
   licenseStatus: v.union(v.literal("active"), v.literal("expired")),
   voiceActive: v.boolean(),
+  realtime: v.optional(v.object({
+    relayUrl: v.union(v.string(), v.null()),
+    remainingMs: v.number(),
+    resetAt: v.string(),
+  })),
   voices: v.array(v.object({ id: v.id("voiceClones"), name: v.string(), status: cloneStatus })),
   devices: v.array(v.object({ id: v.id("devices"), name: v.string(), current: v.boolean() })),
   isAdmin: v.boolean(),
@@ -83,12 +90,15 @@ export async function accountSnapshot(
 ): Promise<Infer<typeof accountValidator>> {
   const isAdmin = device.role === "admin";
   const cycle = voiceCycle(company, now);
-  const [usage, devices, voices, initialAmountCents] = await Promise.all([
+  const live = realtimeCycle(company, now);
+  const [usage, devices, voices, initialAmountCents, liveUsage] = await Promise.all([
     cycle ? ctx.db.query("voiceUsage").withIndex("by_companyId_and_cycleStartsAt", (q) =>
       q.eq("companyId", company._id).eq("cycleStartsAt", cycle.startsAt)).unique() : null,
     isAdmin ? activeDevices(ctx, company).take(company.deviceLimit) : [device],
     ctx.db.query("voiceClones").withIndex("by_deviceId", (q) => q.eq("deviceId", device._id)).take(MAX_CLONES_PER_DEVICE),
     isAdmin ? initialCheckoutAmount(ctx, company) : undefined,
+    live ? ctx.db.query("realtimeUsage").withIndex("by_companyId_and_periodStart", (q) =>
+      q.eq("companyId", company._id).eq("periodStart", live.startsAt)).unique() : null,
   ]);
   return {
     companyName: company.name,
@@ -98,6 +108,11 @@ export async function accountSnapshot(
     voiceActive: cycle !== null,
     remainingBytes: cycle ? Math.max(0, MONTHLY_VOICE_BYTES - (usage?.usedBytes ?? 0)) : 0,
     resetAt: cycle ? new Date(cycle.expiresAt).toISOString() : null,
+    ...(live ? { realtime: {
+      relayUrl: realtimeRelayUrl(),
+      remainingMs: Math.max(0, MONTHLY_REALTIME_MS - (liveUsage?.reservedMs ?? 0)),
+      resetAt: new Date(live.expiresAt).toISOString(),
+    } } : {}),
     voices: voices.map(({ _id, name, status }) => ({ id: _id, name, status })),
     devices: devices.map(({ _id, name }) => ({ id: _id, name, current: _id === device._id })),
     isAdmin,

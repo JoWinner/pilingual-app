@@ -1,6 +1,6 @@
 import { config } from "../portal-config.js";
 import { convexCall, loadClerk, mountSignIn } from "../clerk.js";
-import { button, element, feedback, field, formValues, select, setEnvironment } from "../portal.js";
+import { button, element, feedback, field, formValues, money, select, setEnvironment } from "../portal.js";
 
 const view = select("#desktop-view");
 const signOut = select("#desktop-signout");
@@ -20,6 +20,10 @@ const messages = {
   invalid_invitation: "This invitation is unavailable. Ask your company administrator for a new link.",
   invalid_partner_code: "That affiliate code is unavailable. Check the code and try again.",
   checkout_unavailable: "This checkout has closed. Check its status or start again in the Windows app.",
+  realtime_checkout_unavailable: "Checkout for live translation is temporarily unavailable. Try again later.",
+  realtime_checkout_required: "Refresh this page to see the current company plan.",
+  realtime_update_required: "Update Pilingual on this PC before buying the live translation plan.",
+  billing_terms_required: "Refresh this page and accept the current billing terms to continue.",
   checkout_conflict: "The checkout details changed. Start a new request in the Windows app.",
   verified_email_required: "Verify your primary email in your Clerk account to purchase a license.",
 };
@@ -47,29 +51,44 @@ function actionButton(label, operation) {
   return element("div", { class: "stack" }, control, status);
 }
 
-function purchaseForm() {
+function purchaseForm(offer) {
+  const monthlyPrice = offer ? `${money(offer.monthlyAmount)} USD` : null;
+  const pcLabel = offer?.deviceLimit === 1 ? "PC" : "PCs";
+  const plan = offer
+    ? `The company plan costs ${monthlyPrice} per month and includes ${offer.minutes} minutes of two-way live translation. Your company shares that allowance across ${offer.deviceLimit} registered Windows ${pcLabel}. Unused minutes expire at the end of each billing period.`
+    : "The company license costs $450 per year and includes the first month of managed voice. Voice is $39 per month starting in month two. A valid affiliate code takes 10% off your first payment.";
+  const acceptance = offer
+    ? `I accept the Terms and Conditions and authorize ${monthlyPrice} in recurring monthly payments until I cancel.`
+    : "I accept the Terms and Conditions and authorize the $450 annual license renewal and $39 monthly voice payments starting in month two, until I cancel the relevant subscription.";
   const submit = element("button", { type: "submit", class: "button" }, "Continue to Stripe");
   const status = feedback("", true);
   const form = element("form", { class: "stack" },
-    element("p", {}, "The company license costs $450 per year and includes the first month of managed voice. Voice is $39 per month starting in month two. A valid affiliate code takes 10% off your first payment."),
+    element("p", {}, plan),
     field("Company name", { name: "companyName", maxlength: "160", required: true }),
-    field("Affiliate code (optional)", { name: "partnerCode", maxlength: "63" }),
-    element("p", {},
-      "Before paying, review the ",
-      element("a", { class: "text-button", href: "/legal/terms.html#billing", target: "_blank", rel: "noopener noreferrer" }, "billing, cancellation and refund terms (opens in a new tab)"),
-      "."),
+    offer ? null : field("Affiliate code (optional)", { name: "partnerCode", maxlength: "63" }),
+    element("p", {}, element("a", {
+      class: "text-button", href: offer ? "/legal/terms.html#realtime-billing" : "/legal/terms.html#billing",
+      target: "_blank", rel: "noopener noreferrer",
+    }, "Review billing, cancellation and refund terms (opens in a new tab)")),
     element("label", { class: "check" },
       element("input", { type: "checkbox", name: "acceptTerms", required: true }),
-      element("span", {}, "I accept the Terms and Conditions and authorize the $450 annual license renewal and $39 monthly voice payments starting in month two, until I cancel the relevant subscription.")),
+      element("span", {}, acceptance)),
     submit, status);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     submit.disabled = true;
     status.textContent = "";
     try {
-      const { companyName, partnerCode } = formValues(form);
+      const { companyName, acceptTerms, partnerCode } = formValues(form);
+      if (!acceptTerms) {
+        status.textContent = "Accept the Terms and Conditions to continue.";
+        submit.disabled = false;
+        return;
+      }
       const checkout = await convexCall(clerk, "action", "desktop:checkout", {
-        requestId, companyName, ...(partnerCode.trim() && { partnerCode: partnerCode.trim() }),
+        requestId, companyName,
+        ...(offer ? { checkoutOffering: "realtime", billingTermsVersion: offer.termsVersion }
+          : partnerCode?.trim() && { partnerCode: partnerCode.trim() }),
       });
       location.assign(checkout);
     } catch (error) {
@@ -100,9 +119,14 @@ function requestView(details) {
     }), button("Check payment status", () => render(), "button subtle"));
 
   const active = details.companies.filter((company) => company.active);
-  if (!active.length) return element("div", { class: "stack" },
-    element("p", {}, `To license ${name}, buy a company license or accept an invitation from your company administrator.`),
-    purchaseForm());
+  if (!active.length) {
+    if (details.realtimeUpdateRequired) return element("p", { role: "status" }, messages.realtime_update_required);
+    if (details.checkoutAvailable === false) return element("p", { role: "status" },
+      "New subscriptions are temporarily unavailable. If your company already has an account, ask its administrator for an invitation.");
+    return element("div", { class: "stack" },
+      element("p", {}, `To license ${name}, buy a company license or accept an invitation from your company administrator.`),
+      purchaseForm(details.realtimeOffer));
+  }
 
   return element("div", { class: "stack" },
     element("p", {}, `Connect ${name} to your company. Approve only the PC where you started this request.`),

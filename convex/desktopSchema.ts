@@ -16,6 +16,7 @@ export const desktopTables = {
     installationHash: v.string(),
     deviceName: v.string(),
     agreementVersion: v.string(),
+    supportsRealtime: v.optional(v.literal(true)),
     expiresAt: v.number(),
     subject: v.optional(v.string()),
     companyId: v.optional(v.id("companies")),

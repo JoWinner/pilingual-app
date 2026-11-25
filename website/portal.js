@@ -7,7 +7,7 @@ const clock = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle:
 export const money = (cents) => cents == null ? "—" : usd.format(cents / 100);
 export const date = (epoch) => epoch == null ? "—" : calendar.format(epoch);
 export const dateTime = (epoch) => epoch == null ? "—" : clock.format(epoch);
-export const offering = (type) => type === "annual" ? "Annual license" : "Managed voice";
+export const offering = (type) => ({ annual: "Annual license", voice: "Managed voice", realtime: "Live translation" })[type] ?? "—";
 export const select = (selector, parent = document) => parent.querySelector(selector);
 
 // Dynamic strings always enter the DOM as text or harmless attribute values.

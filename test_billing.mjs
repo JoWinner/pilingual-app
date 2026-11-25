@@ -55,6 +55,156 @@ test("only a paid invoice with the expected recurring price advances coverage", 
   assert.equal(paidInvoiceCoverage(invoice, "price_voice"), null);
 });
 
+test("signed realtime checkout charges $170 and fulfills without a second subscription", async (context) => {
+  const now = Date.UTC(2027, 0, 10);
+  const next = Date.UTC(2027, 1, 10);
+  context.mock.timers.enable({ apis: ["Date"], now });
+  const env = { CONVEX_SITE_URL: "https://pilingual.example", STRIPE_SECRET_KEY: "fixture",
+    STRIPE_WEBHOOK_SECRET: "fixture-signing-secret", STRIPE_REALTIME_PRICE_ID: "price_realtime",
+    PILINGUAL_REALTIME_CHECKOUT: "enabled", CLERK_JWT_ISSUER_DOMAIN: "https://clerk.example",
+    CLERK_SECRET_KEY: "sk_test_fixture", PILINGUAL_DEFAULT_DEVICE_LIMIT: "4",
+    PILINGUAL_REALTIME_RELAY_URL: "wss://relay.example.com/v1/media", PILINGUAL_REALTIME_RELAY_SECRET: "s".repeat(43),
+    PORTAL_ORIGIN: "https://sandbox.example.com" };
+  const prior = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  const originalFetch = globalThis.fetch;
+  context.after(() => {
+    globalThis.fetch = originalFetch;
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const t = convexTest(schema, modules);
+  const buyer = t.withIdentity({ issuer: env.CLERK_JWT_ISSUER_DOMAIN, azp: env.PORTAL_ORIGIN,
+    sid: "sess_fixture", subject: "realtime_buyer" });
+  const started = await t.fetch("/v1/desktop/start", { method: "POST", body: JSON.stringify({
+    deviceName: "Pilot PC", claimSecret: "a".repeat(43), installationId: "i".repeat(43),
+    agreementVersion: "pilingual-user-2026-11-17", supportsRealtime: true,
+  }) });
+  assert.equal(started.status, 200);
+  const { requestId } = await started.json();
+  const termsVersion = "pilingual-realtime-billing-2026-11-25";
+  const checkoutArgs = { requestId, companyName: "Realtime Pilot", checkoutOffering: "realtime" };
+  const invoice = makeInvoice("in_realtime", "sub_realtime", "price_realtime", "subscription_create", now, next, 17_000);
+  const stripeSession = { id: "cs_realtime", mode: "subscription", currency: "usd", amount_total: 17_000,
+    payment_status: "unpaid", status: "open", customer: "cus_1", subscription: "sub_realtime",
+    url: "https://checkout.stripe.com/c/pay/cs_realtime" };
+  let writes = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === "api.clerk.com") return Response.json({
+      id: "realtime_buyer", primary_email_address_id: "addr",
+      email_addresses: [{ id: "addr", email_address: "realtime@example.test", verification: { status: "verified" } }],
+    });
+    assert.equal(url.hostname, "api.stripe.com");
+    switch (url.pathname) {
+      case "/v1/prices/price_realtime":
+        return Response.json({ active: true, currency: "usd", unit_amount: 17_000,
+          recurring: { interval: "month", interval_count: 1, usage_type: "licensed" } });
+      case "/v1/checkout/sessions": {
+        const params = new URLSearchParams(String(init.body));
+        assert.equal(params.get("line_items[0][price]"), "price_realtime");
+        assert.equal(params.get("line_items[1][price]"), null);
+        assert.match(params.get("custom_text[submit][message]"), /420 live call minutes/);
+        stripeSession.client_reference_id = params.get("client_reference_id");
+        stripeSession.integration_identifier = params.get("integration_identifier");
+        writes++;
+        return Response.json(stripeSession);
+      }
+      case "/v1/checkout/sessions/cs_realtime":
+        return Response.json(stripeSession);
+      case "/v1/invoices":
+        return Response.json({ object: "list", data: [invoice], has_more: false });
+      case "/v1/invoice_payments":
+        return Response.json({ object: "list", data: [], has_more: false });
+      default:
+        assert.fail(`Unexpected Stripe request ${url.pathname}`);
+    }
+  };
+  const acceptedCheckout = { ...checkoutArgs, billingTermsVersion: termsVersion };
+  const oldClient = await t.fetch("/v1/desktop/start", { method: "POST", body: JSON.stringify({
+    deviceName: "Earlier Windows build", claimSecret: "b".repeat(43), installationId: "j".repeat(43),
+    agreementVersion: "pilingual-user-2026-11-17",
+  }) });
+  assert.equal(oldClient.status, 200);
+  const { requestId: oldRequestId } = await oldClient.json();
+  const update = await buyer.query(api.desktop.status, { requestId: oldRequestId });
+  assert.equal(update.realtimeUpdateRequired, true);
+  assert.equal(update.realtimeOffer, null);
+  await assert.rejects(buyer.action(api.desktop.checkout, { ...acceptedCheckout, requestId: oldRequestId }),
+    /realtime_update_required/);
+  await assert.rejects(buyer.action(api.desktop.checkout, { requestId, companyName: "Wrong plan" }),
+    /realtime_checkout_required/);
+  assert.deepEqual((await buyer.query(api.desktop.status, { requestId })).realtimeOffer, {
+    monthlyAmount: 17_000, minutes: 420, deviceLimit: 4, termsVersion,
+  });
+  delete process.env.PILINGUAL_REALTIME_CHECKOUT;
+  const legacy = await buyer.query(api.desktop.status, { requestId });
+  assert.equal(legacy.realtimeOffer, null);
+  assert.equal(legacy.checkoutAvailable, true);
+  await assert.rejects(buyer.action(api.desktop.checkout, acceptedCheckout), /realtime_checkout_unavailable/);
+  process.env.PILINGUAL_REALTIME_CHECKOUT = "enabled";
+  process.env.PILINGUAL_REALTIME_RELAY_URL = "ws://relay.example.com/v1/media";
+  const notReady = await buyer.query(api.desktop.status, { requestId });
+  assert.equal(notReady.realtimeOffer, null);
+  assert.equal(notReady.checkoutAvailable, false);
+  await assert.rejects(buyer.action(api.desktop.checkout, acceptedCheckout), /realtime_checkout_unavailable/);
+  process.env.PILINGUAL_REALTIME_RELAY_URL = env.PILINGUAL_REALTIME_RELAY_URL;
+  await assert.rejects(buyer.action(api.desktop.checkout, checkoutArgs), /billing_terms_required/);
+  await assert.rejects(buyer.action(api.desktop.checkout, { ...acceptedCheckout, partnerCode: "LEGACY" }),
+    /invalid_partner_code/);
+  assert.equal(await t.run((ctx) => ctx.db.query("billingCheckouts").first()), null);
+  assert.equal(await buyer.action(api.desktop.checkout, acceptedCheckout), stripeSession.url);
+  assert.equal(await buyer.action(api.desktop.checkout, acceptedCheckout), stripeSession.url);
+  assert.equal(writes, 1);
+  stripeSession.payment_status = "paid";
+  stripeSession.status = "complete";
+  const payload = JSON.stringify({ type: "checkout.session.completed", id: "evt_realtime", livemode: false,
+    created: Date.now() / 1000, data: { object: { id: stripeSession.id } } });
+  const signature = new Stripe(env.STRIPE_SECRET_KEY).webhooks.generateTestHeaderString({
+    payload, secret: env.STRIPE_WEBHOOK_SECRET, timestamp: Math.floor(Date.now() / 1000),
+  });
+  assert.equal((await t.fetch("/v1/stripe/webhook", { method: "POST",
+    headers: { "stripe-signature": signature }, body: payload })).status, 204);
+  const result = await t.run(async (ctx) => ({
+    company: await ctx.db.query("companies").first(),
+    order: await ctx.db.query("billingCheckouts").first(),
+  }));
+  assert.equal(result.company?.realtimeExpiresAt, next);
+  assert.equal(result.company?.voiceExpiresAt, undefined);
+  assert.equal(result.order?.realtimeSubscriptionId, "sub_realtime");
+  assert.equal(result.order?.voiceSubscriptionId, undefined);
+  assert.equal(result.order?.billingTermsVersion, termsVersion);
+  const legacyPc = await buyer.query(api.desktop.status, { requestId: oldRequestId });
+  assert.equal(legacyPc.companies[0].active, true);
+  await buyer.mutation(api.desktop.approve, { requestId: oldRequestId, companyId: legacyPc.companies[0].id });
+  assert.equal((await buyer.query(api.desktop.status, { requestId: oldRequestId })).approved, true);
+
+  const claim = await t.fetch("/v1/desktop/claim", { method: "POST", body: JSON.stringify({
+    requestId, claimSecret: "a".repeat(43),
+  }) });
+  assert.equal(claim.status, 200);
+  const { token, account } = await claim.json();
+  assert.equal(account.initialAmountCents, 17_000);
+  assert.deepEqual(account.realtime, {
+    relayUrl: env.PILINGUAL_REALTIME_RELAY_URL, remainingMs: 420 * 60_000, resetAt: new Date(next).toISOString(),
+  });
+
+  await t.mutation(internal.billingState.recordRefund, {
+    stripeInvoiceId: invoice.id, stripeChargeId: "ch_realtime", chargeAmount: 17_000, refundedAmount: 17_000,
+  });
+  const refundedCompany = await t.run((ctx) => ctx.db.get(result.company._id));
+  assert.ok(refundedCompany?.realtimeExpiresAt >= now && refundedCompany.realtimeExpiresAt < next);
+  assert.equal(refundedCompany?.licenseExpiresAt, refundedCompany.realtimeExpiresAt);
+  context.mock.timers.tick(1000);
+  const refunded = await t.fetch("/v1/account", { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(refunded.status, 200);
+  const expired = await refunded.json();
+  assert.equal(expired.licenseStatus, "expired");
+  assert.equal(expired.realtime, undefined);
+});
+
 test("verified affiliate sees the same signed Stripe checkout, renewals, and refunds as the owner", async (context) => {
   const { mock } = context;
   const now = Date.UTC(2027, 0, 31, 11);

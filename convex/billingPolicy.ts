@@ -2,6 +2,9 @@ import type Stripe from "stripe";
 
 export const ANNUAL_AMOUNT = 45_000;
 export const VOICE_MONTHLY_AMOUNT = 3_900;
+export const REALTIME_MONTHLY_AMOUNT = 17_000;
+export const REALTIME_INCLUDED_MINUTES = 420;
+export const REALTIME_TERMS_VERSION = "pilingual-realtime-billing-2026-11-25";
 export const PARTNER_INITIAL_AMOUNT = 40_500;
 export const CHECKOUT_INTEGRATION = "pilingual-desktop-rfkctqmw";
 

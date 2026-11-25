@@ -3,7 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { accountSnapshot, accountValidator, createDevice, deviceSession } from "./accounts";
-import { createBillingCheckout } from "./billingHttp";
+import { createBillingCheckout, realtimeCheckoutEnabled, realtimeCheckoutOffer } from "./billingHttp";
 import { stripeClient } from "./billingStripe";
 import { verifiedClerkEmail } from "./clerkEmail";
 import { hashCredential } from "./credentials";
@@ -27,13 +27,18 @@ async function validRequest(ctx: QueryCtx, requestId: Id<"desktopRequests">, sub
 }
 
 export const start = internalMutation({
-  args: { claimHash: v.string(), installationHash: v.string(), deviceName: v.string(), agreementVersion: v.string() },
+  args: {
+    claimHash: v.string(), installationHash: v.string(), deviceName: v.string(), agreementVersion: v.string(),
+    supportsRealtime: v.optional(v.literal(true)),
+  },
   returns: v.union(v.null(), v.object({ requestId: v.id("desktopRequests"), expiresAt: v.number() })),
   handler: async (ctx, args) => {
     const previous = await ctx.db.query("desktopRequests").withIndex("by_claimHash", (q) =>
       q.eq("claimHash", args.claimHash)).unique();
     if (previous) {
-      if (previous.installationHash !== args.installationHash) throw new ConvexError("invalid_request");
+      if (previous.installationHash !== args.installationHash || previous.supportsRealtime !== args.supportsRealtime) {
+        throw new ConvexError("invalid_request");
+      }
       return { requestId: previous._id, expiresAt: previous.expiresAt };
     }
     const now = Date.now();
@@ -53,7 +58,10 @@ export const status = query({
   args: idArgs,
   returns: v.object({
     deviceName: v.string(), checkoutPending: v.boolean(), checkoutFailed: v.boolean(),
-    approved: v.boolean(),
+    approved: v.boolean(), checkoutAvailable: v.boolean(), realtimeUpdateRequired: v.boolean(),
+    realtimeOffer: v.union(v.null(), v.object({
+      monthlyAmount: v.number(), minutes: v.number(), deviceLimit: v.number(), termsVersion: v.string(),
+    })),
     companies: v.array(v.object({
       id: v.id("companies"), name: v.string(), role: companyMemberRole, active: v.boolean(),
     })),
@@ -71,11 +79,16 @@ export const status = query({
         id: company._id, name: company.name, role: membership.role, active: company.licenseExpiresAt > now,
       } : null;
     }));
+    const realtimeEnabled = realtimeCheckoutEnabled();
+    const realtimeOffer = row.supportsRealtime ? realtimeCheckoutOffer() : null;
     return {
       deviceName: row.deviceName,
-      checkoutPending: Boolean(checkout && !checkout.companyId && !checkout.failure),
+      checkoutPending: Boolean(checkout?.stripeSessionId && !checkout.companyId && !checkout.failure),
       checkoutFailed: Boolean(checkout?.failure),
       approved: Boolean(row.companyId ?? checkout?.companyId),
+      checkoutAvailable: !realtimeEnabled || realtimeOffer !== null,
+      realtimeUpdateRequired: realtimeEnabled && !row.supportsRealtime,
+      realtimeOffer,
       companies: companies.filter((company) => company !== null),
     };
   },
@@ -100,17 +113,18 @@ export const approve = mutation({
 
 export const checkoutRequest = internalQuery({
   args: idArgs,
-  returns: v.object({ deviceName: v.string(), agreementVersion: v.string() }),
+  returns: v.object({ deviceName: v.string(), agreementVersion: v.string(), supportsRealtime: v.optional(v.literal(true)) }),
   handler: async (ctx, { requestId }) => {
     const { subject } = await requirePerson(ctx);
     const request = await validRequest(ctx, requestId, subject);
     if (request.companyId) throw new ConvexError("desktop_request_unavailable");
-    return { deviceName: request.deviceName, agreementVersion: request.agreementVersion };
+    return { deviceName: request.deviceName, agreementVersion: request.agreementVersion, supportsRealtime: request.supportsRealtime };
   },
 });
 
 export const checkout = action({
-  args: { ...idArgs, companyName: v.string(), partnerCode: v.optional(v.string()) },
+  args: { ...idArgs, companyName: v.string(), partnerCode: v.optional(v.string()),
+    checkoutOffering: v.optional(v.literal("realtime")), billingTermsVersion: v.optional(v.string()) },
   returns: v.string(),
   handler: async (ctx, args): Promise<string> => {
     const { subject } = await requirePerson(ctx);
@@ -118,12 +132,16 @@ export const checkout = action({
     const partnerCode = args.partnerCode?.trim().toUpperCase() || undefined;
     if (!companyName || companyName.length > 160 || /[\x00-\x1f\x7f]/.test(companyName) ||
         (partnerCode && !/^[A-Z0-9][A-Z0-9_-]{0,62}$/.test(partnerCode))) throw new ConvexError("invalid_request");
-    const [request, email] = await Promise.all([
-      ctx.runQuery(internal.desktop.checkoutRequest, { requestId: args.requestId }),
-      verifiedClerkEmail(subject),
-    ]);
+    const { supportsRealtime, ...request } = await ctx.runQuery(internal.desktop.checkoutRequest, { requestId: args.requestId });
+    if (realtimeCheckoutEnabled()) {
+      if (!supportsRealtime) throw new ConvexError("realtime_update_required");
+      if (args.checkoutOffering !== "realtime") throw new ConvexError("realtime_checkout_required");
+    }
+    const email = await verifiedClerkEmail(subject);
     const result = await createBillingCheckout(ctx, {
       ...request, companyName, email, partnerCode, clerkSubject: subject, desktopRequestId: args.requestId,
+      checkoutOffering: args.checkoutOffering,
+      billingTermsVersion: args.billingTermsVersion,
       claimHash: await hashCredential("pilingual-clerk-checkout:" + args.requestId),
     });
     return result.url;

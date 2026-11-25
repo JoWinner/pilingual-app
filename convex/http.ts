@@ -64,13 +64,15 @@ http.route({ path: "/v1/desktop/start", method: "POST", handler: endpoint(async 
   const installationId = identifier(body?.installationId, desktopNonce);
   const claimSecret = identifier(body?.claimSecret, desktopNonce);
   const deviceName = textField(body?.deviceName, 100);
-  if (!installationId || !claimSecret || !deviceName || /[\x00-\x1f\x7f]/.test(deviceName)) return problem("invalid_request");
+  const supportsRealtime = body?.supportsRealtime;
+  if (!installationId || !claimSecret || !deviceName || /[\x00-\x1f\x7f]/.test(deviceName) ||
+    (supportsRealtime !== undefined && supportsRealtime !== true)) return problem("invalid_request");
   if (body?.agreementVersion !== AGREEMENT_VERSION) return problem("agreement_required");
   const origin = portalOrigin();
   if (!origin || !process.env.CLERK_JWT_ISSUER_DOMAIN) return problem("service_unavailable");
   const result = await ctx.runMutation(internal.desktop.start, {
     claimHash: await hashCredential(claimSecret), installationHash: await hashCredential(installationId),
-    deviceName, agreementVersion: AGREEMENT_VERSION,
+    deviceName, agreementVersion: AGREEMENT_VERSION, supportsRealtime,
   });
   if (!result) return problem("desktop_request_rate_limited");
   if (result.expiresAt <= Date.now()) return problem("desktop_request_expired");
@@ -124,7 +126,14 @@ http.route({ path: "/v1/devices/revoke", method: "POST", handler: endpoint(async
   return result.ok ? json(result.value.account) : problem(result.code);
 }) });
 
-http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, request) => {
+const previewLines = new Map([
+  ["en", "Hello, how can I help you today?"], ["zh", "您好，今天有什么可以帮您？"],
+  ["ar", "مرحبًا، كيف يمكنني مساعدتك اليوم؟"], ["de", "Guten Tag, wie kann ich Ihnen helfen?"],
+  ["ja", "こんにちは。どのようなご用件でしょうか？"], ["pt", "Olá, como posso ajudar você hoje?"],
+  ["ru", "Здравствуйте, чем я могу вам помочь?"],
+]);
+
+async function speech(ctx: ActionCtx, request: Request, preview: boolean): Promise<Response> {
   const tokenHash = await bearerHash(request);
   if (!tokenHash) return problem("device_revoked");
   const body = await readJson(request);
@@ -132,7 +141,7 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
   const callId = identifier(body?.callId);
   const voiceId = identifier(body?.voiceId);
   const language = identifier(body?.language, /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/)?.toLowerCase();
-  const text = body?.text;
+  const text = preview ? previewLines.get(language?.split("-")[0] ?? "") : body?.text;
   if (!requestId || !callId || !voiceId || !language || typeof text !== "string" || !text.trim()) {
     return problem("invalid_request");
   }
@@ -141,7 +150,8 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
   const key = process.env.FISH_API_KEY?.trim();
   if (!key) return problem("voice_unavailable");
   const result = await ctx.runMutation(internal.speech.reserve, {
-    tokenHash, requestId, callId, voiceId, byteCount, standardVoiceId: voiceId === "standard" ? standardVoice(language) : null,
+    tokenHash, requestId, callId, voiceId, byteCount, preview,
+    standardVoiceId: voiceId === "standard" ? standardVoice(language) : null,
   });
   if (!result.ok) return problem(result.code);
 
@@ -157,6 +167,44 @@ http.route({ path: "/v1/speech", method: "POST", handler: endpoint(async (ctx, r
   return new Response(stream, {
     headers: { "Content-Type": "audio/pcm", "Cache-Control": "no-store" },
   });
+}
+
+http.route({ path: "/v1/speech", method: "POST", handler: endpoint((ctx, request) => speech(ctx, request, false)) });
+http.route({ path: "/v1/speech/preview", method: "POST", handler: endpoint((ctx, request) => speech(ctx, request, true)) });
+
+http.route({ path: "/v1/realtime/lease", method: "POST", handler: endpoint(async (ctx, request) => {
+  const configured = process.env.PILINGUAL_REALTIME_RELAY_SECRET?.trim();
+  const presented = request.headers.get("X-Pilingual-Relay-Key");
+  if (!configured || configured.length < 32 || !presented || presented.length > 128) {
+    return problem("forbidden");
+  }
+  const [expectedHash, suppliedHash] = await Promise.all([hashCredential(configured), hashCredential(presented)]);
+  let different = 0;
+  for (let index = 0; index < expectedHash.length; index++) {
+    different |= expectedHash.charCodeAt(index) ^ suppliedHash.charCodeAt(index);
+  }
+  if (different !== 0) return problem("forbidden");
+  const tokenHash = await bearerHash(request);
+  if (!tokenHash) return problem("device_revoked");
+  const body = await readJson(request, 2048);
+  const callId = identifier(body?.callId);
+  if (body?.operation === "release" && callId) {
+    const released = await ctx.runMutation(internal.realtime.release, { tokenHash, callId });
+    return released ? json({}) : problem("forbidden");
+  }
+  const voiceId = identifier(body?.voiceId);
+  const localLanguage = identifier(body?.localLanguage);
+  const callerLanguage = identifier(body?.callerLanguage);
+  const sequence = body?.sequence;
+  if (!callId || !voiceId || !localLanguage || !callerLanguage || typeof sequence !== "number") {
+    return problem("invalid_request");
+  }
+  const result = await ctx.runMutation(internal.realtime.lease, {
+    tokenHash, callId, voiceId, localLanguage, callerLanguage, sequence,
+  });
+  if (result.ok) return json(result.value);
+  return json({ code: result.code }, result.code === "live_limit_reached" ? 429 :
+    result.code === "device_revoked" ? 401 : result.code === "invalid_request" ? 400 : 403);
 }) });
 
 const sampleMime = new Map([

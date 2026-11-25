@@ -2,7 +2,7 @@ import Stripe from "stripe";
 import type { ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import {
-  ANNUAL_AMOUNT, CHECKOUT_INTEGRATION, PARTNER_INITIAL_AMOUNT, VOICE_MONTHLY_AMOUNT,
+  ANNUAL_AMOUNT, CHECKOUT_INTEGRATION, PARTNER_INITIAL_AMOUNT, REALTIME_MONTHLY_AMOUNT, VOICE_MONTHLY_AMOUNT,
   addCalendarMonth, paidInvoiceCoverage,
 } from "./billingPolicy";
 
@@ -10,6 +10,15 @@ export function billingEnv(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`Missing billing configuration: ${name}`);
   return value;
+}
+
+export async function validateRealtimePrice(stripe: Stripe, id: string) {
+  const price = await stripe.prices.retrieve(id);
+  if (!price.active || price.currency !== "usd" || price.unit_amount !== REALTIME_MONTHLY_AMOUNT ||
+      price.recurring?.interval !== "month" || price.recurring.interval_count !== 1 ||
+      price.recurring.usage_type !== "licensed") {
+    throw new Error("Invalid Stripe realtime monthly price configuration");
+  }
 }
 
 export function stripeClient(): Stripe {
@@ -142,40 +151,43 @@ async function fulfillCheckout(ctx: ActionCtx, stripe: Stripe, session: Stripe.C
   if (session.mode !== "subscription" || session.payment_status !== "paid") return;
   const order = await orderForSession(ctx, session);
   if (!order || order.companyId) return;
-  const annualId = objectId(session.subscription);
+  const checkoutSubscriptionId = objectId(session.subscription);
   const customerId = objectId(session.customer);
-  if (!annualId || !customerId) throw new Error("Paid checkout is missing billing resources");
+  if (!checkoutSubscriptionId || !customerId) throw new Error("Paid checkout is missing billing resources");
+  const realtime = order.checkoutOffering === "realtime";
+  const priceId = billingEnv(realtime ? "STRIPE_REALTIME_PRICE_ID" : "STRIPE_ANNUAL_PRICE_ID");
   const [annual, invoices] = await Promise.all([
-    stripe.subscriptions.retrieve(annualId),
-    stripe.invoices.list({ subscription: annualId, customer: customerId, status: "paid", limit: 10 }),
+    realtime ? null : stripe.subscriptions.retrieve(checkoutSubscriptionId),
+    stripe.invoices.list({ subscription: checkoutSubscriptionId, customer: customerId, status: "paid", limit: 10 }),
   ]);
   const firstInvoice = invoices.data.find((invoice) => invoice.billing_reason === "subscription_create");
   if (!firstInvoice?.status_transitions.paid_at) throw new Error("Initial paid checkout invoice is missing");
-  const coverage = paidInvoiceCoverage(firstInvoice, billingEnv("STRIPE_ANNUAL_PRICE_ID"));
-  const expected = order.partnerCode ? PARTNER_INITIAL_AMOUNT : ANNUAL_AMOUNT;
+  const coverage = paidInvoiceCoverage(firstInvoice, priceId);
+  const expected = realtime ? REALTIME_MONTHLY_AMOUNT : order.partnerCode ? PARTNER_INITIAL_AMOUNT : ANNUAL_AMOUNT;
   if (!coverage || coverage.eligibleAmount !== expected || session.currency !== "usd"
     || session.amount_total !== expected || firstInvoice.amount_paid !== expected) {
     throw new Error("Unexpected initial payment amount");
   }
-  const voiceStartsAt = firstInvoice.status_transitions.paid_at * 1000;
-  const voiceExpiresAt = addCalendarMonth(voiceStartsAt);
+  const paidAt = firstInvoice.status_transitions.paid_at * 1000;
+  const voiceExpiresAt = annual ? addCalendarMonth(paidAt) : undefined;
   const assessment = await assessInvoicePayments(ctx, stripe, firstInvoice);
-  const voiceSubscriptionId = assessment.refundTotal >= firstInvoice.amount_paid ? undefined
-    : await ensureVoiceSubscription(stripe, customerId, annual, assessment.defaultPaymentMethod, voiceExpiresAt);
+  const voiceSubscriptionId = annual && voiceExpiresAt !== undefined && assessment.refundTotal < firstInvoice.amount_paid
+    ? await ensureVoiceSubscription(stripe, customerId, annual, assessment.defaultPaymentMethod, voiceExpiresAt)
+    : undefined;
   await ctx.runMutation(internal.billingState.finishCheckout, {
     checkoutId: order.id,
     stripeSessionId: session.id,
-    voiceStartsAt,
+    voiceStartsAt: annual ? paidAt : undefined,
     voiceExpiresAt,
     voiceSubscriptionId,
     invoice: {
       stripeInvoiceId: firstInvoice.id,
       stripeCustomerId: customerId,
-      stripeSubscriptionId: annual.id,
+      stripeSubscriptionId: checkoutSubscriptionId,
       periodStart: coverage.start,
       periodEnd: coverage.end,
       amountPaid: firstInvoice.amount_paid,
-      paidAt: voiceStartsAt,
+      paidAt,
       eligibleAmount: coverage.eligibleAmount,
     },
   });
@@ -186,12 +198,13 @@ async function applyInvoice(ctx: ActionCtx, stripe: Stripe, stripeInvoiceId: str
   const customer = objectId(invoice.customer);
   const subscription = subscriptionId(invoice);
   if (!customer || !subscription || invoice.billing_reason === "subscription_create") return;
-  const annual = paidInvoiceCoverage(invoice, billingEnv("STRIPE_ANNUAL_PRICE_ID"));
-  const coverage = annual ?? paidInvoiceCoverage(invoice, billingEnv("STRIPE_VOICE_MONTHLY_PRICE_ID"));
+  const annual = paidInvoiceCoverage(invoice, process.env.STRIPE_ANNUAL_PRICE_ID?.trim() ?? "");
+  const realtime = paidInvoiceCoverage(invoice, process.env.STRIPE_REALTIME_PRICE_ID?.trim() ?? "");
+  const coverage = realtime ?? annual ?? paidInvoiceCoverage(invoice, process.env.STRIPE_VOICE_MONTHLY_PRICE_ID?.trim() ?? "");
   if (!coverage) return;
   await assessInvoicePayments(ctx, stripe, invoice);
   await ctx.runMutation(internal.billingState.recordPaidInvoice, {
-    offering: annual ? "annual" : "voice",
+    offering: realtime ? "realtime" : annual ? "annual" : "voice",
     invoice: {
       stripeInvoiceId: invoice.id,
       stripeCustomerId: customer,

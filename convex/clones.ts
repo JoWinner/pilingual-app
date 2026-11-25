@@ -4,7 +4,7 @@ import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from
 import { deviceSession, resultValidator } from "./accounts";
 import { failure, success } from "./responses";
 import { cloneStatus } from "./schema";
-import { MAX_CLONES_PER_DEVICE, voiceCycle } from "./voicePolicy";
+import { MAX_CLONES_PER_DEVICE, realtimeCycle, voiceCycle } from "./voicePolicy";
 
 async function ownedClone(ctx: MutationCtx | QueryCtx, device: Doc<"devices">, voiceId: string) {
   const id = ctx.db.normalizeId("voiceClones", voiceId);
@@ -20,7 +20,7 @@ export const beginCreate = internalMutation({
     if (!session) return failure("device_revoked");
     const now = Date.now();
     if (session.company.licenseExpiresAt <= now) return failure("license_expired");
-    if (!voiceCycle(session.company, now)) return failure("voice_inactive");
+    if (!voiceCycle(session.company, now) && !realtimeCycle(session.company, now)) return failure("voice_inactive");
     const deviceId = session.device._id;
     const existing = await ctx.db.query("voiceClones").withIndex("by_deviceId", (q) =>
       q.eq("deviceId", deviceId)).take(MAX_CLONES_PER_DEVICE);

@@ -1,7 +1,7 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
-export const billingOffering = v.union(v.literal("annual"), v.literal("voice"));
+export const billingOffering = v.union(v.literal("annual"), v.literal("voice"), v.literal("realtime"));
 export const checkoutFailure = v.union(v.literal("expired"), v.literal("payment_failed"));
 
 export const billingTables = {
@@ -33,11 +33,14 @@ export const billingTables = {
     agreementVersion: v.string(),
     agreementAcceptedAt: v.number(),
     deviceLimit: v.number(),
+    checkoutOffering: v.optional(v.literal("realtime")),
+    billingTermsVersion: v.optional(v.string()),
     partnerCode: v.optional(v.string()),
     stripeSessionId: v.optional(v.string()),
     stripeCustomerId: v.optional(v.string()),
     annualSubscriptionId: v.optional(v.string()),
     voiceSubscriptionId: v.optional(v.string()),
+    realtimeSubscriptionId: v.optional(v.string()),
     initialInvoiceId: v.optional(v.string()),
     activeAnnualInvoiceId: v.optional(v.string()),
     activeVoiceInvoiceId: v.optional(v.string()),

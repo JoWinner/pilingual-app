@@ -27,6 +27,8 @@ export default defineSchema({
     licenseExpiresAt: v.number(),
     voiceStartsAt: v.optional(v.number()),
     voiceExpiresAt: v.optional(v.number()),
+    realtimeStartsAt: v.optional(v.number()),
+    realtimeExpiresAt: v.optional(v.number()),
   })
     .index("by_stripeCustomerId", ["stripeCustomerId"])
     .index("by_contactEmail", ["contactEmail"])
@@ -83,4 +85,22 @@ export default defineSchema({
     cycleStartsAt: v.number(),
     byteCount: v.number(),
   }).index("by_companyId_and_requestId", ["companyId", "requestId"]),
+  realtimeUsage: defineTable({
+    companyId: v.id("companies"),
+    periodStart: v.number(),
+    reservedMs: v.number(),
+  }).index("by_companyId_and_periodStart", ["companyId", "periodStart"]),
+  realtimeLeases: defineTable({
+    companyId: v.id("companies"),
+    deviceId: v.id("devices"),
+    callId: v.string(),
+    periodStart: v.number(),
+    localLanguage: v.string(),
+    callerLanguage: v.string(),
+    voiceId: v.string(),
+    sequence: v.number(),
+    expiresAt: v.number(),
+    remainingMs: v.number(),
+    closedAt: v.optional(v.number()),
+  }).index("by_companyId_and_callId", ["companyId", "callId"]),
 });

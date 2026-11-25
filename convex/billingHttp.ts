@@ -6,8 +6,12 @@ import type { Id } from "./_generated/dataModel";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { AGREEMENT_VERSION, bearerHash, hashCredential } from "./credentials";
 import { json, problem } from "./responses";
-import { ANNUAL_AMOUNT, CHECKOUT_INTEGRATION, PARTNER_INITIAL_AMOUNT, VOICE_MONTHLY_AMOUNT } from "./billingPolicy";
-import { billingEnv, processStripeEvent, stripeClient, validateCheckoutPrices } from "./billingStripe";
+import {
+  ANNUAL_AMOUNT, CHECKOUT_INTEGRATION, PARTNER_INITIAL_AMOUNT, REALTIME_INCLUDED_MINUTES,
+  REALTIME_MONTHLY_AMOUNT, REALTIME_TERMS_VERSION, VOICE_MONTHLY_AMOUNT,
+} from "./billingPolicy";
+import { billingEnv, processStripeEvent, stripeClient, validateCheckoutPrices, validateRealtimePrice } from "./billingStripe";
+import { realtimeRelayUrl } from "./voicePolicy";
 
 const SESSION_LIFETIME_SEC = 60 * 60;
 const CLAIM_SECRET_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
@@ -59,6 +63,22 @@ function defaultDeviceLimit(): number {
   return limit;
 }
 
+export function realtimeCheckoutEnabled() {
+  return process.env.PILINGUAL_REALTIME_CHECKOUT === "enabled";
+}
+
+export function realtimeCheckoutOffer() {
+  const relaySecretLength = process.env.PILINGUAL_REALTIME_RELAY_SECRET?.trim().length ?? 0;
+  if (!realtimeCheckoutEnabled() || !process.env.STRIPE_REALTIME_PRICE_ID?.trim() ||
+    relaySecretLength < 32 || relaySecretLength > 128 || !realtimeRelayUrl()) return null;
+  return {
+    monthlyAmount: REALTIME_MONTHLY_AMOUNT,
+    minutes: REALTIME_INCLUDED_MINUTES,
+    deviceLimit: defaultDeviceLimit(),
+    termsVersion: REALTIME_TERMS_VERSION,
+  };
+}
+
 function logStripeError(operation: string, error: unknown) {
   if (error instanceof Stripe.errors.StripeError) {
     console.error(operation, error.type, error.code, error.requestId);
@@ -91,8 +111,17 @@ export async function createBillingCheckout(ctx: ActionCtx, args: {
   claimHash: string;
   clerkSubject?: string;
   desktopRequestId?: Id<"desktopRequests">;
+  checkoutOffering?: "realtime";
+  billingTermsVersion?: string;
 }): Promise<{ url: string; checkoutId: Id<"billingCheckouts"> }> {
+  if (args.checkoutOffering === "realtime") {
+    if (!realtimeCheckoutOffer()) throw new ConvexError("realtime_checkout_unavailable");
+    if (args.billingTermsVersion !== REALTIME_TERMS_VERSION) throw new ConvexError("billing_terms_required");
+    if (args.partnerCode) throw new ConvexError("invalid_partner_code");
+  }
   const stripe = stripeClient();
+  const realtimePriceId = args.checkoutOffering === "realtime" ? billingEnv("STRIPE_REALTIME_PRICE_ID") : null;
+  if (realtimePriceId) await validateRealtimePrice(stripe, realtimePriceId);
   const order = await ctx.runMutation(internal.billingState.reserveCheckout, { ...args, deviceLimit: defaultDeviceLimit() });
   if (order.failure || order.companyId) throw new ConvexError("checkout_unavailable");
   let session: Stripe.Checkout.Session;
@@ -101,8 +130,9 @@ export async function createBillingCheckout(ctx: ActionCtx, args: {
   } else {
     const expiresAt = Math.floor(order.createdAt / 1000) + SESSION_LIFETIME_SEC;
     if (expiresAt - Math.floor(Date.now() / 1000) < 31 * 60) throw new ConvexError("checkout_unavailable");
-    const annualPriceId = billingEnv("STRIPE_ANNUAL_PRICE_ID");
-    const coupon = await validateCheckoutPrices(stripe, annualPriceId, order.partnerCode);
+    const realtime = order.checkoutOffering === "realtime";
+    const priceId = realtimePriceId ?? billingEnv("STRIPE_ANNUAL_PRICE_ID");
+    const coupon = realtime ? undefined : await validateCheckoutPrices(stripe, priceId, order.partnerCode);
     const done = returnUrl();
     session = await stripe.checkout.sessions.create({
       mode: "subscription",
@@ -111,14 +141,16 @@ export async function createBillingCheckout(ctx: ActionCtx, args: {
       client_reference_id: order.id,
       adaptive_pricing: { enabled: false },
       managed_payments: { enabled: false },
-      line_items: [{ price: annualPriceId, quantity: 1 }],
+      line_items: [{ price: priceId, quantity: 1 }],
       discounts: coupon ? [{ coupon }] : undefined,
       expires_at: expiresAt,
       success_url: done,
       cancel_url: `${done}?state=canceled`,
       custom_text: {
         submit: {
-          message: `Your license includes ${order.deviceLimit} registered Windows PCs and renews at $450 USD per year. Your first month of managed voice is included. Managed voice is billed separately at $39 USD per month starting one month after payment. By subscribing, you authorize these recurring payments.`,
+          message: realtime
+            ? `Pilingual renews at $${REALTIME_MONTHLY_AMOUNT / 100} USD per month. Your company receives ${REALTIME_INCLUDED_MINUTES} live call minutes per paid month, shared across ${order.deviceLimit} registered Windows PCs. Both directions and voice choices use the same balance. Unused minutes expire at the end of the billing period. You authorize monthly payments until you cancel.`
+            : `Your license includes ${order.deviceLimit} registered Windows PCs and renews at $450 USD per year. Your first month of managed voice is included. Managed voice is billed separately at $39 USD per month starting one month after payment. By subscribing, you authorize these recurring payments.`,
         },
       },
     }, { idempotencyKey: `pilingual-checkout-${order.id}` });

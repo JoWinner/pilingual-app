@@ -5,6 +5,7 @@ import { accountSnapshot, accountValidator, createDevice } from "./accounts";
 import { billingOffering, checkoutFailure } from "./billingSchema";
 import { invoiceReversals, syncCommission } from "./settlementLedger";
 import { disputeState } from "./settlementPolicy";
+import { REALTIME_MONTHLY_AMOUNT } from "./billingPolicy";
 
 const orderFields = {
   clerkSubject: v.optional(v.string()),
@@ -16,6 +17,8 @@ const orderFields = {
   agreementVersion: v.string(),
   deviceLimit: v.number(),
   partnerCode: v.optional(v.string()),
+  checkoutOffering: v.optional(v.literal("realtime")),
+  billingTermsVersion: v.optional(v.string()),
 };
 
 const invoiceFields = {
@@ -37,6 +40,7 @@ const orderRef = v.object({
   companyId: v.optional(v.id("companies")),
   failure: v.optional(checkoutFailure),
   partnerCode: v.optional(v.string()),
+  checkoutOffering: v.optional(v.literal("realtime")),
 });
 
 function orderReference(order: Doc<"billingCheckouts">): Infer<typeof orderRef> {
@@ -48,6 +52,7 @@ function orderReference(order: Doc<"billingCheckouts">): Infer<typeof orderRef> 
     companyId: order.companyId,
     failure: order.failure,
     partnerCode: order.partnerCode,
+    checkoutOffering: order.checkoutOffering,
   };
 }
 
@@ -96,6 +101,8 @@ export const reserveCheckout = internalMutation({
       if (order.companyName !== args.companyName || order.email !== args.email
         || order.deviceName !== args.deviceName || order.agreementVersion !== args.agreementVersion
         || order.partnerCode !== args.partnerCode || order.clerkSubject !== args.clerkSubject
+        || order.checkoutOffering !== args.checkoutOffering
+        || order.billingTermsVersion !== args.billingTermsVersion
         || order.desktopRequestId !== args.desktopRequestId) {
         throw new ConvexError("checkout_conflict");
       }
@@ -113,7 +120,8 @@ export const reserveCheckout = internalMutation({
       agreementAcceptedAt: createdAt,
     });
     if (request) await ctx.db.patch(request._id, { subject: args.clerkSubject, checkoutId: id });
-    return { id, createdAt, deviceLimit: args.deviceLimit, partnerCode: args.partnerCode };
+    return { id, createdAt, deviceLimit: args.deviceLimit, partnerCode: args.partnerCode,
+      checkoutOffering: args.checkoutOffering };
   },
 });
 
@@ -177,8 +185,8 @@ export const finishCheckout = internalMutation({
     checkoutId: v.id("billingCheckouts"),
     stripeSessionId: v.string(),
     voiceSubscriptionId: v.optional(v.string()),
-    voiceStartsAt: v.number(),
-    voiceExpiresAt: v.number(),
+    voiceStartsAt: v.optional(v.number()),
+    voiceExpiresAt: v.optional(v.number()),
     invoice: v.object(invoiceFields),
   },
   returns: v.null(),
@@ -189,12 +197,19 @@ export const finishCheckout = internalMutation({
     }
     if (order.companyId) return null;
     const invoice = args.invoice;
+    const realtime = order.checkoutOffering === "realtime";
+    if (realtime && (invoice.eligibleAmount !== REALTIME_MONTHLY_AMOUNT
+        || invoice.amountPaid !== REALTIME_MONTHLY_AMOUNT || args.voiceSubscriptionId)) {
+      throw new Error("Unexpected initial realtime payment or subscription");
+    }
     const totals = await invoiceReversals(ctx, invoice);
     if (totals.refundedAmount >= invoice.amountPaid) {
       await ctx.db.patch(order._id, { stripeSessionId: args.stripeSessionId, failure: "payment_failed" });
       return null;
     }
-    if (!args.voiceSubscriptionId) throw new Error("Voice subscription is missing");
+    if (!realtime && (!args.voiceSubscriptionId || args.voiceStartsAt === undefined || args.voiceExpiresAt === undefined)) {
+      throw new Error("Voice subscription is missing");
+    }
     const companyId = await ctx.db.insert("companies", {
       name: order.companyName,
       contactEmail: order.email,
@@ -204,8 +219,10 @@ export const finishCheckout = internalMutation({
       clerkManaged: order.clerkSubject ? true : undefined,
       deviceLimit: order.deviceLimit,
       licenseExpiresAt: invoice.periodEnd,
-      voiceStartsAt: args.voiceStartsAt,
-      voiceExpiresAt: args.voiceExpiresAt,
+      voiceStartsAt: realtime ? undefined : args.voiceStartsAt,
+      voiceExpiresAt: realtime ? undefined : args.voiceExpiresAt,
+      realtimeStartsAt: realtime ? invoice.periodStart : undefined,
+      realtimeExpiresAt: realtime ? invoice.periodEnd : undefined,
     });
     if (order.clerkSubject) {
       await ctx.db.insert("companyMembers", {
@@ -215,18 +232,19 @@ export const finishCheckout = internalMutation({
     await ctx.db.patch(order._id, {
       stripeSessionId: args.stripeSessionId,
       stripeCustomerId: invoice.stripeCustomerId,
-      annualSubscriptionId: invoice.stripeSubscriptionId,
+      annualSubscriptionId: realtime ? undefined : invoice.stripeSubscriptionId,
+      realtimeSubscriptionId: realtime ? invoice.stripeSubscriptionId : undefined,
       voiceSubscriptionId: args.voiceSubscriptionId,
       initialInvoiceId: invoice.stripeInvoiceId,
       activeAnnualInvoiceId: invoice.stripeInvoiceId,
-      activeVoiceInvoiceId: invoice.stripeInvoiceId,
+      activeVoiceInvoiceId: realtime ? undefined : invoice.stripeInvoiceId,
       companyId,
       failure: undefined,
     });
     await insertLedgerInvoice(ctx, {
       ...invoice,
       companyId,
-      offering: "annual",
+      offering: realtime ? "realtime" : "annual",
       partnerCode: order.partnerCode,
     }, totals);
     return null;
@@ -280,8 +298,12 @@ export const recordPaidInvoice = internalMutation({
     const order = await ctx.db.query("billingCheckouts")
       .withIndex("by_stripeCustomerId", (q) => q.eq("stripeCustomerId", invoice.stripeCustomerId)).unique();
     if (!order?.companyId) return null;
-    const subscriptionId = offering === "annual" ? order.annualSubscriptionId : order.voiceSubscriptionId;
-    if (subscriptionId !== invoice.stripeSubscriptionId) return null;
+    const subscriptionId = offering === "realtime" ? order.realtimeSubscriptionId
+      : offering === "annual" ? order.annualSubscriptionId : order.voiceSubscriptionId;
+    if (subscriptionId !== invoice.stripeSubscriptionId || (offering === "realtime"
+        && (invoice.eligibleAmount !== REALTIME_MONTHLY_AMOUNT || invoice.amountPaid !== REALTIME_MONTHLY_AMOUNT))) {
+      return null;
+    }
     const company = await ctx.db.get(order.companyId);
     if (!company) return null;
     const totals = await invoiceReversals(ctx, invoice);
@@ -299,6 +321,14 @@ export const recordPaidInvoice = internalMutation({
     if (offering === "voice" && invoice.periodEnd > (company.voiceExpiresAt ?? 0)) {
       await ctx.db.patch(company._id, { voiceStartsAt: invoice.periodStart, voiceExpiresAt: invoice.periodEnd });
       await ctx.db.patch(order._id, { activeVoiceInvoiceId: invoice.stripeInvoiceId });
+    }
+    if (offering === "realtime" && invoice.periodEnd > (company.realtimeExpiresAt ?? 0)) {
+      await ctx.db.patch(company._id, {
+        licenseExpiresAt: invoice.periodEnd, realtimeStartsAt: invoice.periodStart, realtimeExpiresAt: invoice.periodEnd,
+        voiceStartsAt: undefined, voiceExpiresAt: undefined,
+      });
+      await ctx.db.patch(order._id, { activeAnnualInvoiceId: invoice.stripeInvoiceId,
+        activeVoiceInvoiceId: undefined });
     }
     return null;
   },
@@ -321,6 +351,9 @@ async function reconcileLedger(ctx: MutationCtx, stripeInvoiceId: string) {
   const now = Date.now();
   if (order.activeAnnualInvoiceId === stripeInvoiceId && company.licenseExpiresAt > now) {
     await ctx.db.patch(company._id, { licenseExpiresAt: now });
+  }
+  if (invoice.offering === "realtime" && order.activeAnnualInvoiceId === stripeInvoiceId && (company.realtimeExpiresAt ?? 0) > now) {
+    await ctx.db.patch(company._id, { realtimeExpiresAt: now });
   }
   if (order.activeVoiceInvoiceId === stripeInvoiceId && (company.voiceExpiresAt ?? 0) > now) {
     await ctx.db.patch(company._id, { voiceExpiresAt: now });
