@@ -17,6 +17,26 @@ from realtime_translation import FRAME_BYTES, TranslationError, TranslationEvent
 
 
 class RelayTest(IsolatedAsyncioTestCase):
+    async def test_cold_authorization_can_take_more_than_two_seconds(self):
+        async def lease(*_):
+            await asyncio.sleep(2.1)
+            return {"expiresAt": int(time() * 1000) + 10000, "referenceId": None, "remainingMs": 50000}
+
+        class Provider:
+            def __init__(self, *_): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): pass
+            async def events(self):
+                while True:
+                    await asyncio.sleep(10)
+                    yield None
+
+        relay = RealtimeRelay("fixture-key", "", lease, translation=Provider)
+        async with serve(relay.handle, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with RelayClient(f"ws://127.0.0.1:{port}/v1/media", "c" * 32, "en", "pt"):
+                pass
+
     async def test_authenticated_relay_routes_openai_and_fish_wire_protocols(self):
         spoken = []
 
@@ -150,10 +170,13 @@ class RelayTest(IsolatedAsyncioTestCase):
         self.assertEqual(len(leased), 2)
         self.assertEqual(leased[0][0], "a" * 32)
 
-    def test_rejects_clock_bursts_instead_of_forwarding_extra_audio(self):
+    def test_allows_bounded_network_jitter_but_rejects_sustained_audio_bursts(self):
         pacing = RoutePacer()
         self.assertTrue(pacing.accept(100))
-        self.assertFalse(pacing.accept(100.01))
+        self.assertTrue(pacing.accept(100.01))
+        self.assertTrue(pacing.accept(100.02))
+        self.assertFalse(pacing.accept(100.03))
         self.assertTrue(pacing.accept(100.2))
+        self.assertFalse(pacing.accept(100.21))
         self.assertTrue(pacing.accept(103))
-        self.assertFalse(pacing.accept(103.01))
+        self.assertTrue(pacing.accept(103.01))

@@ -9,6 +9,18 @@ from realtime_translation import FRAME_BYTES, TranslationSession
 
 
 class TranslationSessionTest(IsolatedAsyncioTestCase):
+    async def test_waits_for_provider_startup_longer_than_five_seconds(self):
+        async def provider(socket):
+            await socket.recv()
+            await asyncio.sleep(5.1)
+            await socket.send('{"type":"session.updated"}')
+            await socket.wait_closed()
+
+        async with serve(provider, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with TranslationSession("fixture-key", "pt", endpoint=f"ws://127.0.0.1:{port}"):
+                pass
+
     async def test_configures_language_and_streams_audio_and_final_deltas(self):
         received = []
 

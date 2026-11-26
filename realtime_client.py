@@ -53,9 +53,9 @@ class RelayClient:
         try:
             self._socket = await FixedDestination(
                 self._endpoint, additional_headers={"Authorization": f"Bearer {self._token}"},
-                open_timeout=5, close_timeout=1, compression=None, max_queue=8)
+                open_timeout=20, close_timeout=1, compression=None, max_queue=8)
             await self.send(json.dumps(self._settings))
-            message = await asyncio.wait_for(self._socket.recv(), 15)
+            message = await asyncio.wait_for(self._socket.recv(), 65)
             if not isinstance(message, str) or self._control(message).get("type") != "ready":
                 raise TranslationError("The Pilingual media relay did not become ready.")
         except BaseException as error:

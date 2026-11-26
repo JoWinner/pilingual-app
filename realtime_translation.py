@@ -111,7 +111,7 @@ class TranslationEvent:
 
 class TranslationSession:
     def __init__(self, credential: str, target: str, *, source_transcript: bool = False,
-                 endpoint: str = ENDPOINT, timeout: float = 5):
+                 endpoint: str = ENDPOINT, timeout: float = 25):
         if target not in TARGETS:
             raise ValueError(f"Unsupported realtime translation target: {target}")
         self._credential = credential

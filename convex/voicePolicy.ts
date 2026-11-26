@@ -1,26 +1,42 @@
 import { REALTIME_INCLUDED_MINUTES } from "./billingPolicy";
 
 export const MONTHLY_REALTIME_MS = REALTIME_INCLUDED_MINUTES * 60_000;
+export const DEMO_REALTIME_MS = 5 * 60_000;
 export const MONTHLY_REALTIME_PREVIEW_BYTES = 12_000;
 
 export function realtimeCycle(
-  company: { licenseExpiresAt: number; realtimeStartsAt?: number; realtimeExpiresAt?: number },
+  company: {
+    licenseExpiresAt: number;
+    realtimeStartsAt?: number;
+    realtimeExpiresAt?: number;
+    realtimeDemo?: { startsAt: number; expiresAt: number };
+  },
   now: number,
 ) {
-  const startsAt = company.realtimeStartsAt;
-  const expiresAt = Math.min(company.realtimeExpiresAt ?? 0, company.licenseExpiresAt);
-  return startsAt !== undefined && startsAt <= now && expiresAt > now ? { startsAt, expiresAt } : null;
+  const paid = company.realtimeStartsAt !== undefined;
+  const startsAt = paid ? company.realtimeStartsAt : company.realtimeDemo?.startsAt;
+  const planExpiresAt = paid ? company.realtimeExpiresAt : company.realtimeDemo?.expiresAt;
+  const expiresAt = Math.min(planExpiresAt ?? 0, company.licenseExpiresAt);
+  if (startsAt === undefined || startsAt > now || expiresAt <= now) return null;
+  return { startsAt, expiresAt, allowanceMs: paid ? MONTHLY_REALTIME_MS : DEMO_REALTIME_MS, demo: !paid };
 }
 
-export function realtimeRelayUrl(): string | null {
+export function realtimeRelayUrl(demo = false): string | null {
+  const configured = demo ? process.env.PILINGUAL_REALTIME_DEMO_RELAY_URL : process.env.PILINGUAL_REALTIME_RELAY_URL;
   try {
-    const url = new URL(process.env.PILINGUAL_REALTIME_RELAY_URL?.trim() ?? "");
+    const url = new URL(configured?.trim() ?? "");
     if (url.protocol === "wss:" && url.hostname && url.pathname === "/v1/media"
         && !url.username && !url.password && !url.search && !url.hash) return url.href;
   } catch {
     return null;
   }
   return null;
+}
+
+export function realtimeRelaySecret(demo = false): string | null {
+  const configured = (demo ? process.env.PILINGUAL_REALTIME_DEMO_RELAY_SECRET :
+    process.env.PILINGUAL_REALTIME_RELAY_SECRET)?.trim();
+  return configured && configured.length >= 32 && configured.length <= 128 ? configured : null;
 }
 
 export const MONTHLY_VOICE_BYTES = 600_000;

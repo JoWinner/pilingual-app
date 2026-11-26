@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import logging
 import os
 import re
 from contextlib import AsyncExitStack, suppress
@@ -21,7 +22,9 @@ from realtime_translation import (
 
 
 class RelayError(RuntimeError):
-    pass
+    def __init__(self, code, *, detail=None):
+        super().__init__(code)
+        self.detail = detail
 
 
 def bearer_token(authorization):
@@ -34,7 +37,9 @@ class RoutePacer:
         self._next = 0.0
 
     def accept(self, now):
-        if self._next - now > .05:
+        # A network hop may deliver three normally paced frames together.
+        # Bound that jitter to 400 ms without allowing a sustained faster stream.
+        if self._next - now > 2 * FRAME_MS / 1000 + 1e-6:
             return False
         self._next = max(now, self._next) + FRAME_MS / 1000
         return True
@@ -76,13 +81,22 @@ class RealtimeRelay:
         except ConnectionClosed:
             pass
         except (TimeoutError, ValueError, TranslationError, FishSpeechError, RelayError) as error:
+            detail = str(error) if isinstance(error, (TranslationError, FishSpeechError, RelayError)) else "Invalid or timed out operation"
+            logging.getLogger(__name__).warning("Realtime session stopped (%s): %s", type(error).__name__, detail)
             code = str(error) if isinstance(error, RelayError) else "realtime_unavailable"
             with suppress(ConnectionClosed):
-                await socket.send(json.dumps({"type": "error", "code": code}))
+                message = {"type": "error", "code": code}
+                if isinstance(error, (TranslationError, FishSpeechError)):
+                    message["reason"] = str(error)
+                elif isinstance(error, RelayError) and error.detail:
+                    message["reason"] = error.detail
+                elif isinstance(error, TimeoutError):
+                    message["reason"] = "A realtime operation timed out."
+                await socket.send(json.dumps(message))
                 await socket.close(code=1008, reason=code)
 
     async def _call(self, socket, token, call_id, settings):
-        lease = await asyncio.wait_for(self._lease(token, call_id, 0, settings), 2)
+        lease = await asyncio.wait_for(self._lease(token, call_id, 0, settings), 5)
         loop = asyncio.get_running_loop()
         expires = loop.time() + max(0, lease["expiresAt"] / 1000 - time())
         reference = lease["referenceId"]
@@ -95,13 +109,13 @@ class RealtimeRelay:
             nonlocal expires
             sequence = 1
             while True:
-                await asyncio.sleep(max(0, expires - loop.time() - 2.5))
+                await asyncio.sleep(max(0, expires - loop.time() - 6))
                 remaining = expires - loop.time()
                 if remaining <= 0:
                     raise RelayError("lease_expired")
                 try:
                     next_lease = await asyncio.wait_for(
-                        self._lease(token, call_id, sequence, settings), min(remaining, 2))
+                        self._lease(token, call_id, sequence, settings), min(remaining, 4))
                 except RelayError as error:
                     if str(error) == "live_limit_reached":
                         await asyncio.sleep(max(0, expires - loop.time()))
@@ -144,8 +158,10 @@ class RealtimeRelay:
                 if not isinstance(message, bytes) or len(message) != FRAME_BYTES + 1 or message[0] > 1:
                     raise RelayError("invalid_audio_frame")
                 index = message[0]
-                if not pacers[index].accept(loop.time()):
-                    raise RelayError("audio_out_of_pace")
+                now = loop.time()
+                if not pacers[index].accept(now):
+                    lead_ms = round((pacers[index]._next - now) * 1000)
+                    raise RelayError("audio_out_of_pace", detail=f"Audio arrived {lead_ms} ms ahead of its clock.")
                 await asyncio.wait_for(directions[index].send(message[1:]), .4)
 
         async def listen(index):
@@ -216,7 +232,7 @@ def create_relay(client, origin, secret, openai_key, fish_key, **options):
 
 
 async def serve_media(host, port, origin, secret, openai_key, fish_key):
-    async with AsyncClient(timeout=2, follow_redirects=False) as client:
+    async with AsyncClient(timeout=4, follow_redirects=False) as client:
         relay = create_relay(client, origin, secret, openai_key, fish_key)
         async with serve(relay.handle, host, port, max_size=FRAME_BYTES + 1,
                          max_queue=4, compression=None, close_timeout=1) as server:

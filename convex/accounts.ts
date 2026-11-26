@@ -6,7 +6,7 @@ import { AGREEMENT_VERSION, hashCredential, newCredential } from "./credentials"
 import { failure, success, type ApiError } from "./responses";
 import { cloneStatus, deviceRole } from "./schema";
 import {
-  MAX_CLONES_PER_DEVICE, MONTHLY_REALTIME_MS, MONTHLY_VOICE_BYTES, realtimeCycle, realtimeRelayUrl, voiceCycle,
+  MAX_CLONES_PER_DEVICE, MONTHLY_VOICE_BYTES, realtimeCycle, realtimeRelayUrl, voiceCycle,
 } from "./voicePolicy";
 
 export const accountValidator = v.object({
@@ -21,6 +21,7 @@ export const accountValidator = v.object({
     relayUrl: v.union(v.string(), v.null()),
     remainingMs: v.number(),
     resetAt: v.string(),
+    demo: v.optional(v.literal(true)),
   })),
   voices: v.array(v.object({ id: v.id("voiceClones"), name: v.string(), status: cloneStatus })),
   devices: v.array(v.object({ id: v.id("devices"), name: v.string(), current: v.boolean() })),
@@ -109,9 +110,10 @@ export async function accountSnapshot(
     remainingBytes: cycle ? Math.max(0, MONTHLY_VOICE_BYTES - (usage?.usedBytes ?? 0)) : 0,
     resetAt: cycle ? new Date(cycle.expiresAt).toISOString() : null,
     ...(live ? { realtime: {
-      relayUrl: realtimeRelayUrl(),
-      remainingMs: Math.max(0, MONTHLY_REALTIME_MS - (liveUsage?.reservedMs ?? 0)),
+      relayUrl: realtimeRelayUrl(live.demo),
+      remainingMs: Math.max(0, live.allowanceMs - (liveUsage?.reservedMs ?? 0)),
       resetAt: new Date(live.expiresAt).toISOString(),
+      ...(live.demo ? { demo: true as const } : {}),
     } } : {}),
     voices: voices.map(({ _id, name, status }) => ({ id: _id, name, status })),
     devices: devices.map(({ _id, name }) => ({ id: _id, name, current: _id === device._id })),

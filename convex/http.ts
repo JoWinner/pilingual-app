@@ -8,7 +8,7 @@ import { AGREEMENT_VERSION, bearerHash, hashCredential, newCredential } from "./
 import { createProviderVoice, deleteProviderVoice, refreshProviderVoice, standardVoice, streamSpeech } from "./fish";
 import { readJson } from "./requestBody";
 import { json, problem } from "./responses";
-import { MAX_SPEECH_BYTES } from "./voicePolicy";
+import { MAX_SPEECH_BYTES, realtimeRelaySecret } from "./voicePolicy";
 
 const http = httpRouter();
 const MAX_RECORDING_BYTES = 10 * 1024 * 1024;
@@ -172,24 +172,32 @@ async function speech(ctx: ActionCtx, request: Request, preview: boolean): Promi
 http.route({ path: "/v1/speech", method: "POST", handler: endpoint((ctx, request) => speech(ctx, request, false)) });
 http.route({ path: "/v1/speech/preview", method: "POST", handler: endpoint((ctx, request) => speech(ctx, request, true)) });
 
-http.route({ path: "/v1/realtime/lease", method: "POST", handler: endpoint(async (ctx, request) => {
-  const configured = process.env.PILINGUAL_REALTIME_RELAY_SECRET?.trim();
-  const presented = request.headers.get("X-Pilingual-Relay-Key");
-  if (!configured || configured.length < 32 || !presented || presented.length > 128) {
-    return problem("forbidden");
-  }
-  const [expectedHash, suppliedHash] = await Promise.all([hashCredential(configured), hashCredential(presented)]);
+async function matchesRelaySecret(configured: string | null, suppliedHash: string) {
+  if (!configured) return false;
+  const expectedHash = await hashCredential(configured);
   let different = 0;
   for (let index = 0; index < expectedHash.length; index++) {
     different |= expectedHash.charCodeAt(index) ^ suppliedHash.charCodeAt(index);
   }
-  if (different !== 0) return problem("forbidden");
+  return different === 0;
+}
+
+http.route({ path: "/v1/realtime/lease", method: "POST", handler: endpoint(async (ctx, request) => {
+  const presented = request.headers.get("X-Pilingual-Relay-Key");
+  if (!presented || presented.length < 32 || presented.length > 128) return problem("forbidden");
+  const suppliedHash = await hashCredential(presented);
+  const [paidMatch, demoMatch] = await Promise.all([
+    matchesRelaySecret(realtimeRelaySecret(), suppliedHash),
+    matchesRelaySecret(realtimeRelaySecret(true), suppliedHash),
+  ]);
+  if (paidMatch === demoMatch) return problem("forbidden");
+  const demo = demoMatch ? true : undefined;
   const tokenHash = await bearerHash(request);
   if (!tokenHash) return problem("device_revoked");
   const body = await readJson(request, 2048);
   const callId = identifier(body?.callId);
   if (body?.operation === "release" && callId) {
-    const released = await ctx.runMutation(internal.realtime.release, { tokenHash, callId });
+    const released = await ctx.runMutation(internal.realtime.release, { tokenHash, callId, demo });
     return released ? json({}) : problem("forbidden");
   }
   const voiceId = identifier(body?.voiceId);
@@ -200,7 +208,7 @@ http.route({ path: "/v1/realtime/lease", method: "POST", handler: endpoint(async
     return problem("invalid_request");
   }
   const result = await ctx.runMutation(internal.realtime.lease, {
-    tokenHash, callId, voiceId, localLanguage, callerLanguage, sequence,
+    tokenHash, callId, voiceId, localLanguage, callerLanguage, sequence, demo,
   });
   if (result.ok) return json(result.value);
   return json({ code: result.code }, result.code === "live_limit_reached" ? 429 :

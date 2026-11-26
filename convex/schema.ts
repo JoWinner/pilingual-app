@@ -29,6 +29,7 @@ export default defineSchema({
     voiceExpiresAt: v.optional(v.number()),
     realtimeStartsAt: v.optional(v.number()),
     realtimeExpiresAt: v.optional(v.number()),
+    realtimeDemo: v.optional(v.object({ startsAt: v.number(), expiresAt: v.number() })),
   })
     .index("by_stripeCustomerId", ["stripeCustomerId"])
     .index("by_contactEmail", ["contactEmail"])
@@ -99,6 +100,7 @@ export default defineSchema({
     callerLanguage: v.string(),
     voiceId: v.string(),
     sequence: v.number(),
+    demo: v.optional(v.literal(true)),
     expiresAt: v.number(),
     remainingMs: v.number(),
     closedAt: v.optional(v.number()),

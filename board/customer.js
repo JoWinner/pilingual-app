@@ -575,7 +575,7 @@ function renderAccount() {
   const voiceRenewal = dateLabel(account?.voiceRenewsAt);
   let voicePeriod = 'Inactive';
   if (account?.realtime) {
-    voicePeriod = '$170 USD monthly';
+    voicePeriod = account.realtime.demo ? 'Complimentary five-minute demo' : '$170 USD monthly';
   } else if (account?.voiceActive) {
     voicePeriod = voiceRenewal ? '$39 USD on ' + voiceRenewal : 'Active';
   }

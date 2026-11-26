@@ -76,7 +76,7 @@ async def media(websocket: WebSocket):
     await websocket.accept()
     source_transcript = os.environ.get("PILINGUAL_REALTIME_SOURCE_TRANSCRIPT") == "1"
     try:
-        async with AsyncClient(timeout=2, follow_redirects=False, trust_env=False) as client:
+        async with AsyncClient(timeout=4, follow_redirects=False, trust_env=False) as client:
             relay = create_relay(client, *settings, source_transcript=source_transcript)
             try:
                 async with asyncio.timeout(CONNECTION_SECONDS):
