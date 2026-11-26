@@ -1,5 +1,7 @@
 # Pi-lingual AirPods bench
 
+Maintainers can start with the [engineering and release handoff](docs/handoff.md) for both Windows editions, hosted services, release evidence, and unfinished work.
+
 ## Customer edition
 
 The experimental realtime Windows path and local benchmark commands are documented in [realtime call development](docs/realtime-development.md).
