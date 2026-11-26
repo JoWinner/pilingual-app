@@ -37,9 +37,9 @@ class RoutePacer:
         self._next = 0.0
 
     def accept(self, now):
-        # A network hop may deliver three normally paced frames together.
-        # Bound that jitter to 400 ms without allowing a sustained faster stream.
-        if self._next - now > 2 * FRAME_MS / 1000 + 1e-6:
+        # Normal network jitter can group several 200 ms frames together.
+        # Permit at most one second of queued audio, never a sustained faster stream.
+        if self._next - now > 4 * FRAME_MS / 1000 + 1e-6:
             return False
         self._next = max(now, self._next) + FRAME_MS / 1000
         return True
