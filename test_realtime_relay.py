@@ -12,7 +12,7 @@ from websockets.asyncio.server import serve
 
 from fish_realtime import FishSpeechSession
 from realtime_client import RelayClient
-from realtime_relay import RealtimeRelay, RoutePacer
+from realtime_relay import RealtimeRelay
 from realtime_translation import FRAME_BYTES, TranslationError, TranslationEvent, TranslationSession
 
 
@@ -170,15 +170,35 @@ class RelayTest(IsolatedAsyncioTestCase):
         self.assertEqual(len(leased), 2)
         self.assertEqual(leased[0][0], "a" * 32)
 
-    def test_allows_bounded_network_jitter_but_rejects_sustained_audio_bursts(self):
-        pacing = RoutePacer()
-        self.assertTrue(pacing.accept(100))
-        self.assertTrue(pacing.accept(100.01))
-        self.assertTrue(pacing.accept(100.02))
-        self.assertTrue(pacing.accept(100.03))
-        self.assertTrue(pacing.accept(100.04))
-        self.assertFalse(pacing.accept(100.05))
-        self.assertTrue(pacing.accept(100.2))
-        self.assertFalse(pacing.accept(100.21))
-        self.assertTrue(pacing.accept(103))
-        self.assertTrue(pacing.accept(103.01))
+    async def test_network_batches_are_forwarded_on_the_audio_clock_without_disconnecting(self):
+        sent_at = {"pt": [], "en": []}
+        async def lease(*_):
+            return {"expiresAt": int(time() * 1000) + 10000, "referenceId": None, "remainingMs": 50000}
+
+        class Provider:
+            def __init__(self, _key, target):
+                self.target, self.input = target, asyncio.Queue()
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): pass
+            async def send(self, pcm):
+                sent_at[self.target].append(asyncio.get_running_loop().time())
+                await self.input.put(pcm[:2])
+            async def events(self):
+                while True:
+                    yield TranslationEvent("audio", await self.input.get())
+
+        relay = RealtimeRelay("fixture", "", lease, translation=Provider)
+        async with serve(relay.handle, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with RelayClient(f"ws://127.0.0.1:{port}/v1/media", "c" * 32, "en", "pt") as client:
+                reader = asyncio.create_task(client.receive())
+                try:
+                    for _ in range(5):
+                        for leg in client.legs: await leg.send(bytes(FRAME_BYTES))
+                    for _ in range(5):
+                        for leg in client.legs: await asyncio.wait_for(anext(leg.events()), 2)
+                    for stamps in sent_at.values(): self.assertGreaterEqual(stamps[-1] - stamps[0], .75)
+                    self.assertLess(abs(sent_at["pt"][-1] - sent_at["en"][-1]), .18)
+                finally:
+                    reader.cancel()
+                    await asyncio.gather(reader, return_exceptions=True)

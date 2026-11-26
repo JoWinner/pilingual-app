@@ -22,9 +22,7 @@ from realtime_translation import (
 
 
 class RelayError(RuntimeError):
-    def __init__(self, code, *, detail=None):
-        super().__init__(code)
-        self.detail = detail
+    pass
 
 
 def bearer_token(authorization):
@@ -36,13 +34,11 @@ class RoutePacer:
     def __init__(self):
         self._next = 0.0
 
-    def accept(self, now):
-        # Normal network jitter can group several 200 ms frames together.
-        # Permit at most one second of queued audio, never a sustained faster stream.
-        if self._next - now > 4 * FRAME_MS / 1000 + 1e-6:
-            return False
-        self._next = max(now, self._next) + FRAME_MS / 1000
-        return True
+    async def wait(self):
+        # Smooth network batches while forwarding no faster than the audio clock.
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(max(0, self._next - loop.time()))
+        self._next = max(loop.time(), self._next) + FRAME_MS / 1000
 
 
 class RealtimeRelay:
@@ -88,8 +84,6 @@ class RealtimeRelay:
                 message = {"type": "error", "code": code}
                 if isinstance(error, (TranslationError, FishSpeechError)):
                     message["reason"] = str(error)
-                elif isinstance(error, RelayError) and error.detail:
-                    message["reason"] = error.detail
                 elif isinstance(error, TimeoutError):
                     message["reason"] = "A realtime operation timed out."
                 await socket.send(json.dumps(message))
@@ -158,10 +152,8 @@ class RealtimeRelay:
                 if not isinstance(message, bytes) or len(message) != FRAME_BYTES + 1 or message[0] > 1:
                     raise RelayError("invalid_audio_frame")
                 index = message[0]
-                now = loop.time()
-                if not pacers[index].accept(now):
-                    lead_ms = round((pacers[index]._next - now) * 1000)
-                    raise RelayError("audio_out_of_pace", detail=f"Audio arrived {lead_ms} ms ahead of its clock.")
+                await pacers[index].wait()
+                require_active()
                 await asyncio.wait_for(directions[index].send(message[1:]), .4)
 
         async def listen(index):
